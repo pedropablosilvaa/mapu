@@ -12,7 +12,10 @@ GROUPS = np.repeat(["a", "b"], 10)
 KEEPS = {
     "r00": "fill",
     "r0": "rows fill",
+    "r1": "rows fill",
+    "r2": "rows fill",
     "c0": "cols fill",
+    "curveball": "rows cols fill",
     "quasiswap": "rows cols fill",
     "swap": "rows cols fill",
     "tswap": "rows cols fill",
@@ -63,7 +66,7 @@ def test_null_model_invariants(method, dune):
             np.testing.assert_array_equal(PROPERTY[name](m), PROPERTY[name](x))
 
 
-@pytest.mark.parametrize("method", ["quasiswap", "swap", "tswap"])
+@pytest.mark.parametrize("method", ["quasiswap", "swap", "tswap", "curveball"])
 def test_binary_models_sample_uniformly(method):
     """The six 4 x 4 permutation-like tables of a 3 x 3 identity matrix."""
     rng = np.random.default_rng(1)
@@ -182,7 +185,10 @@ def test_indval_by_hand():
     [mapu.specaccum, mapu.renyiaccum, mapu.tsallisaccum, mapu.poolaccum],
 )
 def test_accumulators_are_reproducible(func, dune):
-    first, second, other = (func(dune, permutations=5, rng=s) for s in (1, 1, 2))
+    options = {"method": "random"} if func is mapu.specaccum else {}
+    first, second, other = (
+        func(dune, permutations=5, rng=s, **options) for s in (1, 1, 2)
+    )
     for key in first:
         np.testing.assert_array_equal(first[key], second[key])
     assert any(not np.array_equal(first[k], other[k]) for k in first)

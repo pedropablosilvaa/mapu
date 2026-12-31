@@ -17,7 +17,8 @@ grep '^NAME\b' .agents/map/vegan.tsv .agents/map/mapu.tsv
 Read the help page `../vegan/man/<man>` first: arguments, details, value and
 references. Then consult the listed R and native files for defaults, edge cases
 and algorithm choices. Read AGENTS.md rule 9 on licensing before you do: learn
-the behaviour, do not transliterate the code.
+the behaviour. The code may be adapted, with credit; NumPy usually needs another
+structure.
 
 ## 2. Scope
 

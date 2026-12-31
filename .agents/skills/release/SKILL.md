@@ -17,7 +17,7 @@ unless the user asks for that step.
 - `uv run python tools/parity.py report` shows 0 unexpected.
 - `uv run python tools/build_index.py --check` is up to date.
 - Tell the user which `KNOWN_ISSUES` would ship, and the open owner decisions in
-  `.agents/roadmap.md`. The licence question should be settled first.
+  `.agents/roadmap.md`.
 
 ## 2. Version and changelog
 

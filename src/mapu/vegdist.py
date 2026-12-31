@@ -1,7 +1,7 @@
 """Dissimilarity indices and functions that work on dissimilarities."""
 
 import ast
-from typing import Callable, Union
+from typing import Callable, Optional, Union
 
 import numpy as np
 import pandas as pd
@@ -11,6 +11,7 @@ from scipy.spatial.distance import pdist, squareform
 from scipy.stats import hypergeom
 
 from mapu.transform import decostand
+from mapu._result import Result
 
 
 def _ratio(numerator: np.ndarray, denominator: np.ndarray) -> np.ndarray:
@@ -230,6 +231,34 @@ _INDICES = {
 }
 
 
+# Largest possible value of an index. Those left out have none.
+_MAXIMUM = {
+    **dict.fromkeys(
+        (
+            "canberra",
+            "clark",
+            "bray",
+            "kulczynski",
+            "jaccard",
+            "morisita",
+            "horn",
+            "raup",
+            "chao",
+            "cosine",
+        ),
+        1.0,
+    ),
+    "mountford": np.log(2),
+    "chord": np.sqrt(2),
+    "hellinger": np.sqrt(2),
+}
+
+
+def maximum_dissimilarity(method: str) -> float:
+    """Dissimilarity of sites without shared species, or NaN if it varies."""
+    return _MAXIMUM.get(method, np.nan)
+
+
 def vegdist(
     x: Union[np.ndarray, pd.DataFrame],
     method: str = "bray",
@@ -295,10 +324,112 @@ def vegdist(
     else:
         condensed = _INDICES[method](x_arr)
 
+    return _labelled(condensed, x, upper)
+
+
+def _labelled(condensed: np.ndarray, x, square: bool = False):
+    """Dissimilarities of the sites of ``x``: square and labelled for DataFrames."""
     if isinstance(x, pd.DataFrame):
-        square = squareform(condensed, checks=False)
-        return pd.DataFrame(square, index=x.index, columns=x.index)
-    return squareform(condensed, checks=False) if upper else condensed
+        values = squareform(condensed, checks=False)
+        return pd.DataFrame(values, index=x.index, columns=x.index)
+    return squareform(condensed, checks=False) if square else condensed
+
+
+def _shared_and_own(presence: np.ndarray) -> tuple:
+    """Number of species shared by each pair of sites, and of each site."""
+    shared = presence @ presence.T
+    return shared, np.diag(shared)
+
+
+def _lande(a, b, c):
+    """Difference of information between a pooled pair and its sites."""
+    total = 2 * a + b + c
+    own = (a + b) * np.log(a + b) + (a + c) * np.log(a + c)
+    return np.log(total) - 2 * a * np.log(2) / total - own / total
+
+
+# Koleff et al. (2003): a species in both sites, b and c in only one of them
+_BETA = {
+    "w": lambda a, b, c: (b + c) / (2 * a + b + c),
+    "-1": lambda a, b, c: (b + c) / (2 * a + b + c),
+    "c": lambda a, b, c: (b + c) / 2,
+    "wb": lambda a, b, c: b + c,
+    "r": lambda a, b, c: 2 * b * c / ((a + b + c) ** 2 - 2 * b * c),
+    "I": _lande,
+    "e": lambda a, b, c: np.exp(_lande(a, b, c)) - 1,
+    "t": lambda a, b, c: (b + c) / (2 * a + b + c),
+    "me": lambda a, b, c: (b + c) / (2 * a + b + c),
+    "j": lambda a, b, c: a / (a + b + c),
+    "sor": lambda a, b, c: 2 * a / (2 * a + b + c),
+    "m": lambda a, b, c: (2 * a + b + c) * (b + c) / (a + b + c),
+    "-2": lambda a, b, c: np.minimum(b, c) / (np.maximum(b, c) + a),
+    "co": lambda a, b, c: (a * c + a * b + 2 * b * c) / (2 * (a + b) * (a + c)),
+    "cc": lambda a, b, c: (b + c) / (a + b + c),
+    "g": lambda a, b, c: (b + c) / (a + b + c),
+    "-3": lambda a, b, c: np.minimum(b, c) / (a + b + c),
+    "l": lambda a, b, c: (b + c) / 2,
+    "19": lambda a, b, c: 2 * (b * c + 1) / (a + b + c) / (a + b + c - 1),
+    "hk": lambda a, b, c: (b + c) / (2 * a + b + c),
+    "rlb": lambda a, b, c: a / (a + c),
+    "sim": lambda a, b, c: np.minimum(b, c) / (np.minimum(b, c) + a),
+    "gl": lambda a, b, c: 2 * np.abs(b - c) / (2 * a + b + c),
+    "z": lambda a, b, c: (np.log(2) - np.log(2 * a + b + c) + np.log(a + b + c))
+    / np.log(2),
+}
+
+
+def betadiver(
+    x: Union[np.ndarray, pd.DataFrame],
+    method: Optional[str] = None,
+    order: bool = False,
+) -> Union[np.ndarray, pd.DataFrame, dict]:
+    """
+    Pairwise beta diversity: the 24 indices reviewed by Koleff et al. (2003).
+
+    Mimics `vegan::betadiver`.
+
+    Parameters
+    ----------
+    x : array-like
+        Community data matrix (sites x species); only presence matters.
+    method : str, optional
+        "w", "-1", "c", "wb", "r", "I", "e", "t", "me", "j", "sor", "m", "-2",
+        "co", "cc", "g", "-3", "l", "19", "hk", "rlb", "sim", "gl" or "z". Some
+        of them, like "j" and "sor", are similarities.
+    order : bool, default False
+        Sort sites by increasing number of species first, which matters for
+        the asymmetric "rlb".
+
+    Returns
+    -------
+    np.ndarray, pd.DataFrame or dict
+        Index in the format of :func:`vegdist`. Without ``method``, a dict with
+        "a", the number of shared species, and "b" and "c", those found only in
+        the later and in the earlier site of the pair.
+
+    References
+    ----------
+    Koleff, P., Gaston, K.J. & Lennon, J.J. (2003) Journal of Animal Ecology 72,
+    367-382.
+    """
+    if method is not None and method not in _BETA:
+        raise ValueError(f"unknown method {method!r}; use one of {list(_BETA)}")
+    presence = (np.asarray(x, dtype=float) > 0).astype(float)
+    if order:
+        ranks = np.argsort(presence.sum(axis=1), kind="stable")
+        presence = presence[ranks]
+        if isinstance(x, pd.DataFrame):
+            x = x.iloc[ranks]
+    shared, own = _shared_and_own(presence)
+    i, j = np.triu_indices(len(presence), 1)
+    a = shared[i, j]
+    b, c = own[j] - a, own[i] - a
+    if method is None:
+        return Result(
+            {name: _labelled(v, x) for name, v in (("a", a), ("b", b), ("c", c))}
+        )
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return _labelled(_BETA[method](a, b, c), x)
 
 
 _FORMULA_FUNCTIONS = {
@@ -425,23 +556,24 @@ def stepacross(
     d: Union[np.ndarray, pd.DataFrame], toolong: float = 1.0
 ) -> Union[np.ndarray, pd.DataFrame]:
     """
-    Shortest-path matrix distances (Stepacross).
+    Replace long dissimilarities by shortest paths through other sites.
 
-    Mimics `vegan::stepacross`. Interrogates dissimilarities mathematically stripping
-    disconnections mapping sparse ceilings (toolong bounds), substituting arrays naturally
-    evaluating completely interconnected shortest paths topologies cleanly.
+    Mimics `vegan::stepacross` with its default ``path="shortest"``. Sites without
+    shared species all have the same maximum dissimilarity; paths through
+    intermediate sites tell them apart.
 
     Parameters
     ----------
     d : array-like
-        Distance matrix arrays.
-    toolong : float
-        Threshold maximum substituting boundaries.
+        Dissimilarities, condensed or square.
+    toolong : float, default 1.0
+        Dissimilarities of at least this value are replaced. All others can be
+        replaced too if a path is shorter.
 
     Returns
     -------
     array-like
-        Configured shortest-path arrays mapped linearly.
+        Square dissimilarities; a DataFrame if ``d`` is one.
     """
     d_arr = np.asarray(d, dtype=float)
     is_df = isinstance(d, pd.DataFrame)

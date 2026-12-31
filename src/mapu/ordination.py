@@ -1,13 +1,13 @@
+from importlib import import_module
 import numpy as np
 import pandas as pd
 from itertools import combinations
 from typing import Optional, Tuple, Union
-from scipy.optimize import minimize
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial.distance import squareform
-from sklearn.isotonic import isotonic_regression
-from mapu.transform import wisconsin
-from mapu.vegdist import _shortest_paths, vegdist
+from mapu._design import ModelTerms, model_terms
+from mapu.vegdist import _shortest_paths
+from mapu._result import Result
 
 
 def cmdscale(
@@ -69,179 +69,15 @@ def cmdscale(
     return points, eigvals
 
 
-def _mono_mds(
-    diss: np.ndarray, start: np.ndarray, max_iter: int
-) -> Tuple[np.ndarray, float]:
-    """Minimise Kruskal's stress 1 with primary treatment of ties."""
-    n, k = start.shape
-    ii, jj = np.triu_indices(n, k=1)
-    # Sort by dissimilarity once; only tied pairs are reordered later.
-    order = np.argsort(diss, kind="stable")
-    ii, jj, diss = ii[order], jj[order], diss[order]
-    same = diss[1:] == diss[:-1]
-    tied = np.flatnonzero(np.r_[False, same] | np.r_[same, False])
-
-    def objective(flat):
-        # One row per axis: whole rows are contiguous and faster to combine
-        points = flat.reshape(n, k).T
-        diff = points.take(ii, axis=1) - points.take(jj, axis=1)
-        dist = np.sqrt(np.einsum("ij,ij->j", diff, diff))
-        if len(tied):
-            # Ordering ties by current distance leaves them unconstrained
-            order = np.arange(len(dist))
-            order[tied] = tied[np.lexsort((dist[tied], diss[tied]))]
-            fitted = np.empty_like(dist)
-            fitted[order] = isotonic_regression(dist[order])
-        else:
-            fitted = isotonic_regression(dist)
-
-        residual = dist - fitted
-        scale = dist @ dist
-        stress = np.sqrt(residual @ residual / scale)
-        if stress < 1e-10:
-            return stress, np.zeros_like(flat)
-        slope = (residual - stress**2 * dist) / (scale * stress)
-        pull = diff * np.divide(slope, dist, out=np.zeros_like(dist), where=dist > 0)
-        grad = [np.bincount(ii, p, n) - np.bincount(jj, p, n) for p in pull]
-        return stress, np.column_stack(grad).ravel()
-
-    # Stress ignores scale, so start from unit root mean square radius.
-    start = start - start.mean(axis=0)
-    start = start / np.sqrt(np.mean(np.sum(start**2, axis=1)))
-    result = minimize(
-        objective,
-        start.ravel(),
-        jac=True,
-        method="L-BFGS-B",
-        options={"maxiter": max_iter, "ftol": 1e-10, "gtol": 1e-7},
-    )
-    return result.x.reshape(n, k), float(result.fun)
+_Table = Union[np.ndarray, pd.DataFrame, pd.Series, ModelTerms]
 
 
-def metaMDS(
-    x: Union[np.ndarray, pd.DataFrame],
-    distance: str = "bray",
-    k: int = 2,
-    n_init: int = 20,
-    max_iter: int = 300,
-    trymax: Optional[int] = None,
-    autotransform: bool = True,
-    rng: Union[np.random.Generator, int, None] = None,
-) -> dict:
-    """
-    Non-metric multidimensional scaling (NMDS) with several starts.
-
-    Mimics `vegan::metaMDS`: transforms the data if needed, minimises Kruskal's
-    stress 1 from metric scaling and from random starts, and rotates the best
-    solution to principal components.
-
-    Parameters
-    ----------
-    x : array-like
-        Community data matrix.
-    distance : str, default "bray"
-        Dissimilarity index, see :func:`vegdist`.
-    k : int, default 2
-        Number of dimensions.
-    n_init : int, default 20
-        Number of random starts, in addition to the metric scaling start.
-    max_iter : int, default 300
-        Maximum number of iterations for each start.
-    trymax : int, optional
-        vegan's name for ``n_init``; takes precedence over it.
-    autotransform : bool, default True
-        Take square roots if the maximum of ``x`` is above 50, and apply
-        :func:`wisconsin` if it is above 9. Ignored for data with negatives.
-    rng : numpy.random.Generator or int, optional
-        Random generator or seed.
-
-    Returns
-    -------
-    dict
-        "points": coordinates; "stress": Kruskal's stress 1; "distance": the
-        index used; "k": number of dimensions.
-
-    Notes
-    -----
-    Unlike vegan, points have unit root mean square radius instead of
-    half-change scaling, and species scores are not returned; get them with
-    :func:`wascores`.
-    """
-    if trymax is not None:
-        n_init = trymax
-    rng = np.random.default_rng(rng)
-
-    data = np.asarray(x, dtype=float)
-    if autotransform and data.min() >= 0:
-        largest = data.max()
-        if largest > 50:
-            data = np.sqrt(data)
-        if largest > 9:
-            data = wisconsin(data)
-    # Rounding makes equal dissimilarities exactly tied.
-    diss = np.round(vegdist(data, method=distance), 12)
-    n = len(data)
-
-    metric, _ = cmdscale(diss, k=k)
-    starts = [metric] if metric.shape[1] == k else []
-    starts += [rng.uniform(-1, 1, size=(n, k)) for _ in range(max(n_init, 1))]
-    points, stress = min(
-        (_mono_mds(diss, start, max_iter) for start in starts), key=lambda s: s[1]
-    )
-
-    points = points - points.mean(axis=0)
-    points = points @ np.linalg.svd(points, full_matrices=False)[2].T
-    points = points / np.sqrt(np.mean(np.sum(points**2, axis=1)))
-    return {"points": points, "stress": stress, "distance": distance, "k": k}
-
-
-from scipy.spatial import procrustes as scipy_procrustes
-
-
-def procrustes(X: np.ndarray, Y: np.ndarray) -> dict:
-    """
-    Procrustes Rotation.
-
-    Mimics `vegan::procrustes(..., symmetric=TRUE)`.
-    Rotates configuration Y to maximum similarity with X.
-
-    Parameters
-    ----------
-    X : np.ndarray
-        Target matrix.
-    Y : np.ndarray
-        Matrix to be rotated.
-
-    Returns
-    -------
-    dict
-        "m2": The symmetric Procrustes sum of squares.
-        "X": Standarized target matrix.
-        "Yrot": Rotated matrix Y.
-    """
-    X_std, Y_rot, disparity = scipy_procrustes(X, Y)
-    return {"m2": disparity, "X": X_std, "Yrot": Y_rot}
-
-
-_Table = Union[np.ndarray, pd.DataFrame, pd.Series]
-
-
-def _model_matrix(terms: _Table, n: int, name: str) -> Tuple[np.ndarray, list]:
-    """Numeric predictors; categorical columns become treatment contrasts."""
-    if isinstance(terms, pd.Series):
-        terms = terms.to_frame()
-    if not isinstance(terms, pd.DataFrame):
-        terms = np.asarray(terms)
-        terms = pd.DataFrame(terms.reshape(-1, 1) if terms.ndim == 1 else terms)
-        terms = terms.infer_objects()
-        terms.columns = [f"{name}{i + 1}" for i in range(terms.shape[1])]
+def _terms(data: _Table, n: int, name: str) -> ModelTerms:
+    """Explanatory variables of a model for ``n`` sites."""
+    terms = model_terms(data, name=name)
     if len(terms) != n:
         raise ValueError(f"{name} has {len(terms)} rows, expected {n}")
-    coded = pd.get_dummies(terms, drop_first=True, dtype=float)
-    values = coded.to_numpy(dtype=float)
-    if np.isnan(values).any() or terms.isna().to_numpy().any():
-        raise ValueError(f"{name} contains missing values")
-    return values, [str(c) for c in coded.columns]
+    return terms
 
 
 def _basis(x: np.ndarray) -> np.ndarray:
@@ -286,21 +122,31 @@ def _ordinate(
     n = len(y)
     root = np.sqrt(row_w)[:, None]
 
-    def predictors(terms, name):
-        values, names = _model_matrix(terms, n, name)
-        centre = np.average(values, axis=0, weights=row_w)
-        return (values - centre) * root, names
+    def predictors(terms):
+        centre = np.average(terms.values, axis=0, weights=row_w)
+        return (terms.values - centre) * root
 
+    if constraints is not None:
+        constraints = _terms(constraints, n, "Y")
+    if conditions is not None:
+        conditions = _terms(conditions, n, "Z")
+    fit = {
+        "y": y,
+        "constraints": constraints,
+        "conditions": conditions,
+        "row_w": row_w,
+        "col_w": col_w,
+    }
     total = float(np.sum(y**2))
     out = {"method": method, "tot.chi": total, "pCCA": None, "CCA": None}
     z = np.empty((n, 0))
     if conditions is not None:
-        z = _basis(predictors(conditions, "Z")[0])
+        z = _basis(predictors(conditions))
         fitted = z @ (z.T @ y)
         y = y - fitted
         out["pCCA"] = {"tot.chi": float(np.sum(fitted**2)), "rank": z.shape[1]}
     if constraints is not None:
-        x, names = predictors(constraints, "Y")
+        x = predictors(constraints)
         size = np.linalg.norm(x, axis=0)
         x = x - z @ (z.T @ x)
         # What is left of a predictor explained by the conditions is noise
@@ -315,11 +161,12 @@ def _ordinate(
         axes["wa"] = axes["wa"] / root
         norm = np.linalg.norm(x, axis=0)
         x = x / np.where(norm > 0, norm, 1)
-        axes["biplot"] = pd.DataFrame(x.T @ (axes["u"] * root), index=names)
+        axes["biplot"] = pd.DataFrame(x.T @ (axes["u"] * root), index=constraints.names)
         out["CCA"] = axes
         y = y - fitted
     out["CA"] = _axes(y, total, row_w, col_w)
-    return out
+    out["_fit"] = fit
+    return Result(out)
 
 
 def rda(
@@ -368,60 +215,6 @@ def rda(
         sd = x_arr.std(axis=0, ddof=1)
         centred = np.divide(centred, sd, out=np.zeros_like(centred), where=sd > 0)
     return _ordinate(centred / np.sqrt(n - 1), Y, Z, "rda", np.ones(n), np.ones(p))
-
-
-def envfit(
-    X: np.ndarray,
-    env: pd.DataFrame,
-    permutations: int = 999,
-    rng: Union[np.random.Generator, int, None] = None,
-) -> dict:
-    """
-    Fit environmental vectors onto an ordination.
-
-    Mimics `vegan::envfit` for numeric variables; factors are not supported.
-
-    Parameters
-    ----------
-    X : array-like
-        Ordination scores (sites x axes).
-    env : array-like
-        Numeric environmental variables (sites x variables).
-    permutations : int, default 999
-        Number of permutations.
-    rng : numpy.random.Generator or int, optional
-        Random generator or seed.
-
-    Returns
-    -------
-    dict
-        "vectors": unit vectors, one row per variable; "r2": squared
-        correlations; "pvals": p-values. Constant variables have a zero vector,
-        zero r2 and a NaN p-value.
-    """
-    points = np.asarray(X, dtype=float)
-    try:
-        variables = np.asarray(env, dtype=float)
-    except ValueError:
-        raise ValueError("envfit only supports numeric variables") from None
-    points = points - points.mean(axis=0)
-    variables = variables - variables.mean(axis=0)
-    size = np.linalg.norm(variables, axis=0)
-    unit = np.divide(variables, size, out=np.zeros_like(variables), where=size > 0)
-
-    slopes = (np.linalg.pinv(points) @ unit).T
-    length = np.linalg.norm(slopes, axis=1, keepdims=True)
-    vectors = np.divide(slopes, length, out=np.zeros_like(slopes), where=length > 0)
-
-    q = _basis(points)
-    r2 = np.sum((q.T @ unit) ** 2, axis=0)
-    rng = np.random.default_rng(rng)
-    count = np.ones(len(r2))
-    for _ in range(permutations):
-        permuted = np.sum((q.T @ unit[rng.permutation(len(unit))]) ** 2, axis=0)
-        count += permuted >= r2 - np.sqrt(np.finfo(float).eps)
-    pvals = np.where(size > 0, count / (permutations + 1), np.nan)
-    return {"vectors": vectors, "r2": r2, "pvals": pvals}
 
 
 def cca(
@@ -479,7 +272,8 @@ def scores(model: dict, choices: int = 2, scaling: Union[str, int] = "species") 
     """
     Scaled scores of an ordination, ready for plotting.
 
-    Mimics `vegan::scores` for :func:`rda`, :func:`cca` and :func:`capscale`.
+    Mimics `vegan::scores` for :func:`rda`, :func:`cca`, :func:`capscale` and
+    :func:`dbrda`.
 
     Parameters
     ----------
@@ -495,7 +289,7 @@ def scores(model: dict, choices: int = 2, scaling: Union[str, int] = "species") 
     -------
     dict
         "sites" and "species", arrays with one column per axis; there are no
-        species in :func:`capscale`. Constrained
+        species in :func:`capscale` and :func:`dbrda`. Constrained
         models add "constraints" (linear combinations of the constraints) and
         "biplot" (arrow heads).
     """
@@ -504,7 +298,9 @@ def scores(model: dict, choices: int = 2, scaling: Union[str, int] = "species") 
         raise ValueError(f"unknown scaling {scaling!r}")
     constrained, residual = model["CCA"], model["CA"]
     parts = [part for part in (constrained, residual) if part]
-    eig = np.concatenate([part["eigenvalues"] for part in parts])[:choices]
+    # Axes of negative eigenvalues, which come last, have no scores
+    eig = [part["eigenvalues"][: part["u"].shape[1]] for part in parts]
+    eig = np.concatenate(eig)[:choices]
     sites = np.hstack([part.get("wa", part["u"]) for part in parts])[:, :choices]
     species = np.hstack([part["v"] for part in parts])[:, :choices]
 
@@ -519,13 +315,13 @@ def scores(model: dict, choices: int = 2, scaling: Union[str, int] = "species") 
         "sites": sites * site_scale,
         "species": species * constant * slope**species_power,
     }
-    if model["method"] == "capscale":
-        del out["species"]  # its axes are principal coordinates, not species
+    if model["method"] in ("capscale", "dbrda"):
+        del out["species"]  # their data are dissimilarities
     if constrained:
-        k = min(choices, constrained["rank"])
+        k = min(choices, constrained["u"].shape[1])
         out["constraints"] = constrained["u"][:, :k] * site_scale[:k]
         out["biplot"] = constrained["biplot"].iloc[:, :k] * slope[:k] ** site_power
-    return out
+    return Result(out)
 
 
 def wascores(
@@ -638,13 +434,56 @@ def isomap(dist: Union[np.ndarray, pd.DataFrame], k: int = 5, ndim: int = 2) -> 
     paths = _shortest_paths(d, keep)
 
     points, _ = cmdscale(paths, k=ndim)
-    return {"points": points, "dist": paths}
+    return Result({"points": points, "dist": paths})
+
+
+def _adjusted_dissimilarity(
+    dist: Union[np.ndarray, pd.DataFrame], sqrt_dist: bool, add: Union[bool, str]
+) -> np.ndarray:
+    """Square dissimilarities, optionally made Euclidean."""
+    d = np.array(dist, dtype=float)
+    if d.ndim == 1:
+        d = squareform(d)
+    if d.ndim != 2 or d.shape[0] != d.shape[1] or not np.allclose(d, d.T):
+        raise ValueError(f"dist must be condensed or symmetric, got shape {d.shape}")
+    if np.isnan(d).any():
+        raise ValueError("dist contains missing values")
+    if sqrt_dist:
+        d = np.sqrt(d)
+    if add is True:
+        add = "lingoes"
+    if add not in (False, None, "lingoes", "cailliez"):
+        raise ValueError(f"add must be 'lingoes', 'cailliez' or a bool, got {add!r}")
+    if not add:
+        return d
+    if add == "lingoes":
+        constant = max(-np.linalg.eigvalsh(_gower(d)).min(), 0.0)
+        d = np.sqrt(d**2 + 2 * constant)
+    else:
+        n = len(d)
+        zero, eye = np.zeros((n, n)), np.eye(n)
+        # -d / 2 in place of -d**2 / 2: Cailliez (1983), as in stats::cmdscale
+        linear = _gower(np.sqrt(d))
+        block = np.block([[zero, 2 * _gower(d)], [-eye, -4 * linear]])
+        d = d + max(np.linalg.eigvals(block).real.max(), 0.0)
+    np.fill_diagonal(d, 0)
+    return d
+
+
+def _gower(d: np.ndarray) -> np.ndarray:
+    """Double-centred matrix of -d**2 / 2."""
+    g = -0.5 * d**2
+    g = g - g.mean(axis=0)
+    g = g - g.mean(axis=1, keepdims=True)
+    return (g + g.T) / 2
 
 
 def capscale(
     dist: Union[np.ndarray, pd.DataFrame],
     Y: Optional[_Table] = None,
     Z: Optional[_Table] = None,
+    sqrt_dist: bool = False,
+    add: Union[bool, str] = False,
 ) -> dict:
     """
     Constrained analysis of principal coordinates.
@@ -658,6 +497,11 @@ def capscale(
         Dissimilarities, condensed or square.
     Y, Z : array-like, optional
         Constraints and conditions, see :func:`rda`.
+    sqrt_dist : bool, default False
+        Take square roots of the dissimilarities first.
+    add : bool or {"lingoes", "cailliez"}, default False
+        Add a constant that makes all eigenvalues non-negative; True means
+        "lingoes".
 
     Returns
     -------
@@ -666,90 +510,138 @@ def capscale(
         variances if some dissimilarity is 4 or more, as in vegan. "tot.chi"
         discounts negative eigenvalues, so the components can add up to more.
     """
-    d = np.asarray(dist, dtype=float)
-    if d.ndim == 1:
-        d = squareform(d)
+    d = _adjusted_dissimilarity(dist, sqrt_dist, add)
     n = len(d)
     points, _ = cmdscale(d, k=n - 1)
     total = np.sum(d**2) / (2 * n)  # includes negative eigenvalues
-    if d.max() >= 4 + np.sqrt(np.finfo(float).eps):
+    averaged = d.max() >= 4 + np.sqrt(np.finfo(float).eps)
+    if averaged:
         points = points / np.sqrt(n - 1)
         total /= n - 1
     weights = np.ones(n), np.ones(points.shape[1])
     out = _ordinate(points, Y, Z, "capscale", *weights)
     out["tot.chi"] = float(total)
+    out["averaged"] = bool(averaged)
     return out
 
 
-def anova_rda(
-    x: Union[np.ndarray, pd.DataFrame],
-    Y: _Table,
-    permutations: int = 999,
+def _signed_axes(g: np.ndarray) -> dict:
+    """Eigenvalues of a symmetric matrix, with scores of both signs apart."""
+    eig, u = np.linalg.eigh(g)
+    eig, u = eig[::-1], u[:, ::-1]
+    keep = np.abs(eig) > np.sqrt(np.finfo(float).eps) * np.abs(eig).max(initial=0)
+    eig, u = eig[keep], u[:, keep]
+    return {
+        "eigenvalues": eig,
+        "tot.chi": float(eig.sum()),
+        "rank": len(eig),
+        "u": u[:, eig > 0],
+        "v": np.empty((0, int(np.sum(eig > 0)))),
+        "imaginary.u": u[:, eig < 0],
+    }
+
+
+def dbrda(
+    dist: Union[np.ndarray, pd.DataFrame],
+    Y: Optional[_Table] = None,
     Z: Optional[_Table] = None,
-    rng: Union[np.random.Generator, int, None] = None,
+    sqrt_dist: bool = False,
+    add: Union[bool, str] = False,
 ) -> dict:
     """
-    Permutation test for the constraints of a redundancy analysis.
+    Distance-based redundancy analysis.
 
-    Mimics `vegan::anova.cca` for :func:`rda`, testing all constraints
-    together.
+    Mimics `vegan::dbrda`. Dissimilarities are decomposed directly, so that,
+    unlike in :func:`capscale`, components include negative eigenvalues and add
+    up to the total.
 
     Parameters
     ----------
-    x : array-like
-        Community data matrix.
-    Y, Z : array-like
+    dist : array-like
+        Dissimilarities, condensed or square.
+    Y, Z : array-like, optional
         Constraints and conditions, see :func:`rda`.
-    permutations : int, default 999
-        Number of permutations. With conditions, residuals are permuted.
-    rng : numpy.random.Generator or int, optional
-        Random generator or seed.
+    sqrt_dist : bool, default False
+        Take square roots of the dissimilarities first.
+    add : bool or {"lingoes", "cailliez"}, default False
+        Add a constant that makes all eigenvalues non-negative; True means
+        "lingoes".
 
     Returns
     -------
     dict
-        "F": pseudo-F; "p_value"; "df_model" and "df_res": degrees of freedom.
-        F and the p-value are NaN if there are no degrees of freedom left.
+        Same format as :func:`rda`, without species scores. Eigenvalues are
+        sums of squares, or variances if some dissimilarity is 4 or more.
+        Negative ones come last; their axes are in "imaginary.u".
+
+    References
+    ----------
+    McArdle, B.H. & Anderson, M.J. (2001) Ecology 82, 290-297.
     """
-    x_arr = np.asarray(x, dtype=float)
-    n = len(x_arr)
-    y = x_arr - x_arr.mean(axis=0)
+    d = _adjusted_dissimilarity(dist, sqrt_dist, add)
+    n = len(d)
+    averaged = d.max() >= 4 + np.finfo(float).eps
+    if averaged:
+        d = d / np.sqrt(n - 1)
+    g = _gower(d)
+    constraints = None if Y is None else _terms(Y, n, "Y")
+    conditions = None if Z is None else _terms(Z, n, "Z")
+    out = {
+        "method": "dbrda",
+        "tot.chi": float(np.trace(g)),
+        "pCCA": None,
+        "CCA": None,
+        "averaged": bool(averaged),
+        "_fit": {
+            "gower": g,
+            "constraints": constraints,
+            "conditions": conditions,
+            "row_w": np.ones(n),
+            "col_w": np.ones(n),
+        },
+    }
+
+    def residual(g, q):
+        g = g - q @ (q.T @ g)
+        return g - (g @ q) @ q.T
+
     z = np.empty((n, 0))
-    if Z is not None:
-        z = _model_matrix(Z, n, "Z")[0]
-        z = _basis(z - z.mean(axis=0))
-        y = y - z @ (z.T @ y)
-    constraints = _model_matrix(Y, n, "Y")[0]
-    constraints = constraints - constraints.mean(axis=0)
-    size = np.linalg.norm(constraints, axis=0)
-    constraints = constraints - z @ (z.T @ constraints)
-    constraints[:, np.linalg.norm(constraints, axis=0) <= 1e-7 * size] = 0
-    q = _basis(constraints)
-
-    df_model, df_res = q.shape[1], n - 1 - q.shape[1] - z.shape[1]
-    if df_model == 0 or df_res <= 0:
-        return {"F": np.nan, "p_value": np.nan, "df_model": df_model, "df_res": df_res}
-    total = np.sum(y**2)
-
-    def pseudo_f(y):
-        explained = np.sum((q.T @ y) ** 2)
-        residual = total - np.sum((z.T @ y) ** 2) - explained
-        return explained / df_model / (residual / df_res)
-
-    rng = np.random.default_rng(rng)
-    observed = pseudo_f(y)
-    simulated = np.array([pseudo_f(y[rng.permutation(n)]) for _ in range(permutations)])
-    eps = np.sqrt(np.finfo(float).eps)
-    p_value = (np.sum(simulated >= observed - eps) + 1.0) / (permutations + 1.0)
-    return {"F": observed, "p_value": p_value, "df_model": df_model, "df_res": df_res}
+    if conditions is not None:
+        z = _basis(conditions.values - conditions.values.mean(axis=0))
+        out["pCCA"] = {"tot.chi": float(np.sum(z * (g @ z))), "rank": z.shape[1]}
+        g = residual(g, z)
+    if constraints is not None:
+        x = constraints.values - constraints.values.mean(axis=0)
+        size = np.linalg.norm(x, axis=0)
+        x = x - z @ (z.T @ x)
+        x[:, np.linalg.norm(x, axis=0) <= 1e-7 * size] = 0
+        q = _basis(x)
+        axes = _signed_axes(q @ (q.T @ g @ q) @ q.T)
+        axes["qrank"] = q.shape[1]
+        positive = axes["eigenvalues"][: axes["u"].shape[1]]
+        axes["wa"] = g @ axes["u"] / positive
+        norm = np.linalg.norm(x, axis=0)
+        x = x / np.where(norm > 0, norm, 1)
+        axes["biplot"] = pd.DataFrame(x.T @ axes["u"], index=constraints.names)
+        out["CCA"] = axes
+        g = residual(g, q)
+    out["CA"] = _signed_axes((g + g.T) / 2)
+    return Result(out)
 
 
 def pca(x: Union[np.ndarray, pd.DataFrame]) -> dict:
     """
-    Principal Component Analysis wrapper.
+    Principal component analysis: :func:`rda` without constraints.
 
-    Syntactic wrapper identical structurally mapping boundaries resolving to
-    `vegan::rda(x)` mathematically without hierarchical constraints.
+    Parameters
+    ----------
+    x : array-like
+        Data matrix (sites x variables). Variables are centred, not scaled.
+
+    Returns
+    -------
+    dict
+        Same as :func:`rda`.
     """
     return rda(x)
 
@@ -836,9 +728,7 @@ def varpart(x: Union[np.ndarray, pd.DataFrame], *env_matrices: _Table) -> dict:
     n = len(x_arr)
     y = x_arr - x_arr.mean(axis=0)
     total = np.sum(y**2)
-    predictors = [
-        _model_matrix(e, n, f"X{i + 1}")[0] for i, e in enumerate(env_matrices)
-    ]
+    predictors = [_terms(e, n, f"X{i + 1}").values for i, e in enumerate(env_matrices)]
     sets = [s for size in range(1, k + 1) for s in combinations(range(k), size)]
 
     r2 = {(): 0.0}
@@ -869,7 +759,7 @@ def varpart(x: Union[np.ndarray, pd.DataFrame], *env_matrices: _Table) -> dict:
             name = "Shared" if k == 2 else f"Shared_{label(s, '&')}"
         rows[name] = exclusive(s)
     rows["Unexplained"] = 1 - r2[tuple(range(k))]
-    return {"fractions": pd.Series(rows, name="R2.adj").to_frame()}
+    return Result({"fractions": pd.Series(rows, name="R2.adj").to_frame()})
 
 
 def prc(
@@ -907,3 +797,18 @@ def prc(
         [times[:, [t]] * treatments for t in range(times.shape[1])]
     )
     return rda(response, effects, time)
+
+
+# Functions that used to be defined here
+_MOVED = {
+    "metaMDS": "mds",
+    "envfit": "fitting",
+    "procrustes": "fitting",
+    "anova_rda": "constrained",
+}
+
+
+def __getattr__(name: str):
+    if name in _MOVED:
+        return getattr(import_module(f"mapu.{_MOVED[name]}"), name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

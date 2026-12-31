@@ -7,6 +7,8 @@ are moved) or "_both", or keep both margins.
 
 import numpy as np
 
+from mapu import _compiled
+
 
 def _r00(x, rng):
     return rng.permutation(x.ravel()).reshape(x.shape)
@@ -14,6 +16,23 @@ def _r00(x, rng):
 
 def _r0(x, rng):
     return rng.permuted(x, axis=1)
+
+
+def _weighted_rows(x, weights, rng):
+    """Keep row totals, drawing columns without replacement by their weights."""
+    with np.errstate(divide="ignore"):
+        # The largest of log weight plus Gumbel noise is such a draw
+        keys = np.log(weights) + rng.gumbel(size=x.shape)
+    rank = np.argsort(np.argsort(-keys, axis=1), axis=1)
+    return (rank < x.sum(axis=1)[:, None]).astype(x.dtype)
+
+
+def _r1(x, rng):
+    return _weighted_rows(x, x.sum(axis=0), rng)
+
+
+def _r2(x, rng):
+    return _weighted_rows(x, x.sum(axis=0) ** 2, rng)
 
 
 def _c0(x, rng):
@@ -67,95 +86,73 @@ def _r2dtable(x, rng):
     return np.bincount(rows * p + rng.permutation(cols), minlength=n * p).reshape(n, p)
 
 
-def _submatrices(shape, rng, block=4096):
-    """Endless stream of two different random rows and columns."""
-    n, p = shape
-    if n < 2 or p < 2:
-        raise ValueError("swap methods need at least two rows and two columns")
-    while True:
+class _Swapper:
+    """Applies the swaps of ``_compiled`` to random submatrices."""
+
+    def __init__(self, shape, rng, block=4096):
+        if min(shape) < 2:
+            raise ValueError("swap methods need at least two rows and two columns")
+        self.shape, self.rng, self.block = shape, rng, block
+        self.at, self.submatrices = block, None
+
+    def _draw(self):
+        """Two different random rows and columns for each submatrix."""
+        (n, p), rng, block = self.shape, self.rng, self.block
         i, k = rng.integers(n, size=block), rng.integers(p, size=block)
         j = (i + rng.integers(1, n, size=block)) % n
         m = (k + rng.integers(1, p, size=block)) % p
-        yield from zip(i.tolist(), j.tolist(), k.tolist(), m.tolist())
+        self.at, self.submatrices = 0, tuple(self.native(v) for v in (i, j, k, m))
+
+    @staticmethod
+    def native(values):
+        """Type that is fastest to index: lists, unless loops are compiled."""
+        return values if _compiled.HAVE_NUMBA else values.tolist()
+
+    def run(self, method, out, todo):
+        """Repeat ``method`` on ``out``, in place, until nothing is left to do."""
+        while todo:
+            if self.at == self.block:
+                self._draw()
+            todo, self.at = method(out, *self.submatrices, self.at, todo)
+
+
+def _curveball(rows, pairs, steps):
+    """Strona et al. (2014): two sites trade species that only one of them has."""
+    for _ in range(steps):
+        i, j, rng = next(pairs)
+        first, second = rows[i], rows[j]
+        only_first = first & ~second
+        only_second = second & ~first
+        available = np.flatnonzero(only_first | only_second)
+        take = rng.permutation(available)[: only_first.sum()]
+        first[available], second[available] = False, True
+        first[take], second[take] = True, False
 
 
 def _quasiswap(x, rng):
     """Miklos & Podani (2004): make a random table binary by 2 x 2 swaps."""
-    out = _r2dtable(x, rng).tolist()
-    excess = sum(v - 1 for row in out for v in row if v > 1)
-    pairs = _submatrices(x.shape, rng)
-    while excess:
-        i, j, k, m = next(pairs)
-        first, second = out[i], out[j]
-        a, b, c, d = first[k], first[m], second[k], second[m]
-        # Never increase the sum of squares, which is least for 0/1 data
-        if a > 0 and d > 0 and a + d - b - c >= 2:
-            first[k], first[m], second[k], second[m] = a - 1, b + 1, c + 1, d - 1
-            excess += (b > 0) + (c > 0) - (a > 1) - (d > 1)
-    return np.array(out)
+    table = _r2dtable(x, rng)
+    swapper = _Swapper(x.shape, rng)
+    out = swapper.native(table)
+    swapper.run(_compiled.quasiswap, out, int(np.sum(table[table > 1] - 1)))
+    return np.asarray(out)
 
 
 def _quasiswap_count(x, rng):
     """Random table with the margins of ``x``, swapped until it has its fill."""
-    target = int(np.count_nonzero(x))
-    out = _r2dtable(x, rng)
-    missing = target - int(np.count_nonzero(out))
-    out = out.tolist()
-    pairs = _submatrices(x.shape, rng)
-    while missing:
-        i, j, k, m = next(pairs)
-        first, second = out[i], out[j]
-        a, b, c, d = first[k], first[m], second[k], second[m]
-        move = min(a, d)
-        if not move:
-            continue
-        gain = (b == 0) + (c == 0) - (a == move) - (d == move)
-        # Accept steps towards the target, and neutral ones to avoid dead ends
-        if gain == 0 or (gain > 0) == (missing > 0) and abs(gain) <= abs(missing):
-            first[k], first[m] = a - move, b + move
-            second[k], second[m] = c + move, d - move
-            missing -= gain
-    return np.array(out)
-
-
-def _swap(out, pairs, steps):
-    """Make ``steps`` checkerboard swaps in a binary list matrix."""
-    done = 0
-    while done < steps:
-        i, j, k, m = next(pairs)
-        first, second = out[i], out[j]
-        if first[k] and second[m] and not first[m] and not second[k]:
-            first[k], first[m], second[k], second[m] = 0, 1, 1, 0
-            done += 1
-
-
-def _tswap(out, pairs, steps):
-    """Try ``steps`` submatrices, swapping those that allow it."""
-    for _ in range(steps):
-        i, j, k, m = next(pairs)
-        first, second = out[i], out[j]
-        if first[k] != first[m] and first[k] == second[m] and first[m] == second[k]:
-            first[k], first[m] = first[m], first[k]
-            second[k], second[m] = second[m], second[k]
-
-
-def _swap_count(out, pairs, steps):
-    """Make ``steps`` swaps of counts that keep margins and fill."""
-    done = 0
-    while done < steps:
-        i, j, k, m = next(pairs)
-        first, second = out[i], out[j]
-        a, b, c, d = first[k], first[m], second[k], second[m]
-        move = min(a, d)
-        if move and (b == 0) + (c == 0) == (a == move) + (d == move):
-            first[k], first[m] = a - move, b + move
-            second[k], second[m] = c + move, d - move
-            done += 1
+    table = _r2dtable(x, rng)
+    swapper = _Swapper(x.shape, rng)
+    out = swapper.native(table)
+    missing = int(np.count_nonzero(x)) - int(np.count_nonzero(table))
+    swapper.run(_compiled.quasiswap_count, out, missing)
+    return np.asarray(out)
 
 
 _INDEPENDENT = {
     "r00": _r00,
     "r0": _r0,
+    "r1": _r1,
+    "r2": _r2,
     "c0": _c0,
     "quasiswap": _quasiswap,
     "r00_ind": _r00_ind,
@@ -170,9 +167,15 @@ _INDEPENDENT = {
     "r2dtable": _r2dtable,
     "quasiswap_count": _quasiswap_count,
 }
-_SEQUENTIAL = {"swap": _swap, "tswap": _tswap, "swap_count": _swap_count}
-BINARY = frozenset({"r00", "r0", "c0", "quasiswap", "swap", "tswap"})
-METHODS = sorted([*_INDEPENDENT, *_SEQUENTIAL])
+_SEQUENTIAL = {
+    "swap": _compiled.swap,
+    "tswap": _compiled.tswap,
+    "swap_count": _compiled.swap_count,
+}
+BINARY = frozenset(
+    {"r00", "r0", "r1", "r2", "c0", "quasiswap", "swap", "tswap", "curveball"}
+)
+METHODS = sorted([*_INDEPENDENT, *_SEQUENTIAL, "curveball"])
 
 
 def prepare(x: np.ndarray, method: str) -> np.ndarray:
@@ -199,15 +202,34 @@ def simulate(x, method, nsimul, rng, burnin=0, thin=1):
         for _ in range(nsimul):
             yield _INDEPENDENT[method](x, rng)
         return
+    if method == "curveball":
+        yield from _simulate_curveball(x, nsimul, rng, burnin, thin)
+        return
     # Without any possible swap the search would never end
     if method != "tswap" and not _can_swap(x, method):
         raise ValueError(f"no swap is possible in these data with {method!r}")
-    step, pairs = _SEQUENTIAL[method], _submatrices(x.shape, rng)
-    state = x.tolist()
-    step(state, pairs, burnin)
+    step, swapper = _SEQUENTIAL[method], _Swapper(x.shape, rng)
+    state = swapper.native(x.copy())
+    swapper.run(step, state, int(burnin))
     for _ in range(nsimul):
-        step(state, pairs, thin)
+        swapper.run(step, state, int(thin))
         yield np.array(state)
+
+
+def _simulate_curveball(x, nsimul, rng, burnin, thin):
+    if len(x) < 2:
+        raise ValueError("curveball needs at least two rows")
+
+    def pairs():
+        while True:
+            i = rng.integers(len(x))
+            yield i, (i + rng.integers(1, len(x))) % len(x), rng
+
+    state, stream = x > 0, pairs()
+    _curveball(state, stream, burnin)
+    for _ in range(nsimul):
+        _curveball(state, stream, thin)
+        yield state.astype(np.int64)
 
 
 def _can_swap(x, method):

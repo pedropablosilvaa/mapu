@@ -14,7 +14,7 @@ range you need.
 | Where is a mapu function, does it match vegan? | `grep '^rarefy\b' .agents/map/mapu.tsv` |
 | Which R, Rd and C/Fortran files define a vegan function? | `grep '^rarefy\b' .agents/map/vegan.tsv` |
 | What is not ported? | `awk -F'\t' '$2=="-"{print $1}' .agents/map/vegan.tsv` |
-| Why does a function differ from vegan? | `grep -n rarefy tests/parity/cases.py` (`KNOWN_ISSUES`) |
+| Why does a function differ from vegan? | `grep -n rarefy -r tests/parity/*.py`; accepted differences are in `KNOWN_ISSUES` (`case.py`) |
 | What should be done next? | `.agents/roadmap.md` |
 | How do I do a kind of task? | the matching skill, below |
 
@@ -29,9 +29,12 @@ Do not read these; they are generated or bulky: `site/`, `dist/`, `uv.lock`,
 ## Layout
 
 ```
-src/mapu/          diversity, vegdist, transform, ordination, stats, cluster, viz, datasets
-                   _nullmodels.py: private engine of oecosimu, permatfull, permatswap
-tests/             unit tests; tests/parity/cases.py is the only list of vegan comparisons
+src/mapu/          diversity, vegdist, transform, stats, nestedness, trees, cluster, viz, datasets
+                   ordination (rda, cca, capscale, dbrda, scores), constrained (tests and
+                   summaries of them, adonis2), mds, decorana, fitting (envfit, ordisurf, protest)
+                   private: _design (formulas), _permute (permutations, p-values), _result,
+                   _nullmodels (engine of oecosimu), _compiled (loops for numba)
+tests/             unit tests; tests/parity/cases*.py are the only list of vegan comparisons
 tests/fixtures/    frozen vegan output, so tests need no R
 tools/             parity.py, benchmark.py, build_index.py (not shipped in the wheel)
 .agents/map/       generated lookup tables    .agents/skills/  task workflows
@@ -79,14 +82,18 @@ If the code you read and the numbers you get disagree, check
    dissimilarity as "no edge"; use the helpers in `vegdist.py` and `cluster.py`.
 5. **Stochastic code takes `rng=None`** and calls `np.random.default_rng(rng)`.
    Never use the global `np.random` state.
-6. **Permutation p-values** are `(sum(perm >= obs - sqrt(eps)) + 1) / (n + 1)`,
-   as in vegan.
+6. **Permutations** come from `_permute.permutation_matrix`, so that tests take
+   `strata` and ready matrices. P-values are
+   `(sum(perm >= obs - sqrt(eps)) + 1) / (n + 1)`, as in vegan. Return `Result`,
+   with "statistic", "p_value" and "permutations" in tests.
 7. **No bare `except`, no silent fallbacks.** Raise `ValueError` with the
    offending value.
 8. **Vectorise, then measure.** Speed claims come from `tools/benchmark.py`.
-9. **Licence.** vegan is GPL-2 and mapu declares MIT. Until the owner settles
-   this (see roadmap), do not copy or transliterate vegan's R, C or Fortran
-   code: work from the help page, the cited paper and the observed numbers.
+   Loops that cannot be vectorised go to `_compiled.py`: they must also run, with
+   the same result, without numba.
+9. **Licence.** mapu is GPL-2, like vegan, so vegan's code may be consulted and
+   adapted. Credit it in the docstring or `NOTICE`; do not add code under
+   licences incompatible with the GPL-2 (GPL-3 or Apache-2.0, for example).
 10. **Public API is a promise.** Do not rename, remove or change a default in
     `mapu.__all__` without telling the user it is breaking.
 

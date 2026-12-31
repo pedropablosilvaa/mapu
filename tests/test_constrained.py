@@ -148,5 +148,11 @@ def test_envfit(dune, env):
     np.testing.assert_allclose(out["vectors"], [[1, 0], [0, 0]], atol=1e-9)
     np.testing.assert_allclose(out["r2"], [1, 0], atol=1e-9)
     assert out["pvals"][0] == 0.05 and np.isnan(out["pvals"][1])
-    with pytest.raises(ValueError, match="numeric"):
-        mapu.envfit(points, env)
+    assert out["factors"] is None
+    mixed = mapu.envfit(points, env, 19, rng=0)
+    assert list(mixed["factors"]["r2"].index) == [
+        "Moisture",
+        "Management",
+        "Use",
+        "Manure",
+    ]

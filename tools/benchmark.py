@@ -7,7 +7,7 @@ call, auto-calibrate the loop count to at least ``--min-time`` seconds and
 report the median of ``--repeats`` samples, or of 3 if a sample takes over
 0.3 s. Reading data is never timed.
 Rows marked ``*`` have a known parity issue: their speed says nothing until the
-result is right. The default run takes about 80 s; never run two at once.
+result is right. The default run takes about two minutes; never run two at once.
 """
 
 from __future__ import annotations
@@ -29,11 +29,13 @@ os.environ["VECLIB_MAXIMUM_THREADS"] = "1"
 
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
+from scipy.cluster.hierarchy import linkage  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import mapu  # noqa: E402
+from mapu import _compiled  # noqa: E402
 from tests.parity.cases import CASES, KNOWN_ISSUES  # noqa: E402
 
 # Samples longer than this many seconds are precise with fewer repeats
@@ -127,15 +129,67 @@ BENCHMARKS = {
         'm.permatswap(X, 9, mtype="prab")',
     ),
     "quasiswap_count-9": ("permatswap", "permatswap(x, times=9)", "m.permatswap(X, 9)"),
+    "raupcrick-99": (
+        "raupcrick",
+        "raupcrick(x, nsimul=99)",
+        "m.raupcrick(X, nsimul=99)",
+    ),
+    "anova_cca-terms-99": (
+        "anova_cca-rda-terms-reduced",
+        "anova(rda(x ~ g + a, ed), by='terms', permutations=99)",
+        "m.anova_cca(m.rda(X, ed), 99, by='terms')",
+    ),
+    "adonis2-terms-99": (
+        "adonis2-terms",
+        "adonis2(x ~ g * a, ed, by='terms', permutations=99)",
+        "m.adonis2(X, ed, 'g * a', by='terms', permutations=99)",
+    ),
+    "dbrda": ("dbrda", "dbrda(d ~ g + a, ed)", "m.dbrda(d, ed)"),
+    "decorana": ("decorana-default", "decorana(x)", "m.decorana(X)"),
+    "monoMDS": ("monoMDS-global", "monoMDS(d, p)", "m.monoMDS(d, y=p)"),
+    "envfit-factors-99": (
+        "envfit-factors",
+        "envfit(p, ed, permutations=99)",
+        "m.envfit(p, ed, 99)",
+    ),
+    "ordisurf": (
+        "ordisurf-A1",
+        "ordisurf(p, e[, 1], plot=FALSE)",
+        "m.ordisurf(p, e[:, 0])",
+    ),
+    "protest-99": (
+        "protest",
+        "protest(p, e, permutations=99)",
+        "m.protest(p, e, 99)",
+    ),
+    "mantel_partial-99": (
+        "mantel_partial-pearson",
+        "mantel.partial(d, d2, dist(e), permutations=99)",
+        "m.mantel_partial(d, d2, m.vegdist(e, 'euclidean'), permutations=99)",
+    ),
+    "permutest_betadisper-99": (
+        "permutest_betadisper",
+        "permutest(betadisper(d, g), pairwise=TRUE, permutations=99)",
+        "m.permutest_betadisper(m.betadisper(X, g), True, 99)",
+    ),
+    "betadiver": ("betadiver-w", "betadiver(x, 'w')", "m.betadiver(X, 'w')"),
+    "nestedtemp": ("nestedtemp", "nestedtemp(x)", "m.nestedtemp(X)"),
+    "rarecurve": ("rarecurve", "rarecurve(x, 20, tidy=TRUE)", "m.rarecurve(X, 20)"),
+    "specaccum-exact": ("specaccum-exact", "specaccum(x)", "m.specaccum(X)"),
+    "treedive": (
+        "treedive",
+        "treedive(x, hclust(dist(t(x)), 'average'), verbose=FALSE)",
+        "m.treedive(X, linkage(m.vegdist(X.T, 'euclidean'), 'average'))",
+    ),
 }
 
 R_TEMPLATE = """
 suppressPackageStartupMessages(library(vegan))
 x <- as.matrix(read.csv({csv}))
-n <- nrow(x); g <- factor(rep(1:4, length.out = n))
+n <- nrow(x); rownames(x) <- seq_len(n); g <- factor(rep(1:4, length.out = n))
 d <- vegdist(x); d2 <- dist(x); p <- cmdscale(d)
 e <- cbind(a = seq_len(n) %% 7, b = seq_len(n) %% 5); z <- cbind(c = seq_len(n) %% 3)
-w <- cbind(d = seq_len(n))
+w <- cbind(d = seq_len(n)); ed <- data.frame(g = g, a = e[, 1])
 elapsed <- function(f, n) {{
     t0 <- Sys.time(); for (i in seq_len(n)) f()
     as.numeric(Sys.time() - t0, units = "secs")
@@ -241,6 +295,10 @@ def main() -> int:
             "e": np.column_stack([order % 7, order % 5]),
             "z": order[:, None] % 3,
             "w": order[:, None],
+            "ed": pd.DataFrame(
+                {"g": (np.arange(size) % 4).astype(str), "a": order % 7}
+            ),
+            "linkage": linkage,
         }
         for name in names:
             case_id, _, expr = BENCHMARKS[name]
@@ -260,6 +318,7 @@ def main() -> int:
         python=platform.python_version(),
         numpy=np.__version__,
         mapu=mapu.__version__,
+        numba=_compiled.HAVE_NUMBA,
         machine=f"{platform.system()} {platform.machine()}",
         species=args.species,
     )

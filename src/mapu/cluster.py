@@ -5,6 +5,7 @@ from scipy.spatial.distance import squareform
 from scipy.sparse.csgraph import minimum_spanning_tree
 
 from mapu.vegdist import _shortest_paths
+from mapu._result import Result
 
 
 def _tree_edges(d: np.ndarray) -> tuple:
@@ -45,7 +46,7 @@ def spantree(d: Union[np.ndarray, pd.DataFrame]) -> dict:
 
     # In vegan, it sorts by the first node
     # Let's just return the edges and dists
-    return {"edges": edges, "dists": dists, "sum": np.sum(dists)}
+    return Result({"edges": edges, "dists": dists, "sum": np.sum(dists)})
 
 
 from sklearn.cluster import KMeans
@@ -117,26 +118,29 @@ def cascadeKM(
 
     df_results = pd.DataFrame({"K": k_range, "CH_score": ch_scores}).set_index("K")
 
-    return {"partitions": df_partitions, "results": df_results}
+    return Result({"partitions": df_partitions, "results": df_results})
 
 
 def cophenetic(tree_or_dist: Union[dict, np.ndarray, pd.DataFrame]) -> np.ndarray:
     """
-    Computes cophenetic structural distances.
+    Distances between sites along their minimum spanning tree.
 
-    Mimics `vegan::cophenetic.spantree`. Because mathematical properties perfectly map
-    Minimum Spanning Trees logically, single linkage clusters seamlessly reconstruct
-    minimax hierarchical array boundaries flawlessly inherently.
+    Mimics `vegan::cophenetic.spantree`.
 
     Parameters
     ----------
-    tree_or_dist : dict or array-like
-        If `spantree` dictionary evaluates successfully, uses internal mapping edges,
-        otherwise assumes initial structural matrix. Uses Single linkage natively.
+    tree_or_dist : array-like
+        Dissimilarities, condensed or square, from which the tree is computed. The
+        result of :func:`spantree` is not accepted.
+
+    Returns
+    -------
+    np.ndarray
+        Condensed path lengths.
     """
     if isinstance(tree_or_dist, dict) and "edges" in tree_or_dist:
         raise ValueError(
-            "Cophenetic distance requires distance matrix inherently natively!"
+            "cophenetic needs the dissimilarities, not the result of spantree"
         )
 
     d_sq = np.asarray(tree_or_dist, dtype=float)

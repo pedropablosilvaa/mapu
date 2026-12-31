@@ -178,7 +178,7 @@ management = dune_env["Management"].values
 anosim_result = anosim(dune, grouping=management, distance="bray", permutations=999)
 
 print(f"ANOSIM Statistic R: {anosim_result['statistic']:.4f}")
-print(f"Significance (p-value): {anosim_result['significance']:.4f}")
+print(f"Significance (p-value): {anosim_result['p_value']:.4f}")
 ```
 
 Output:

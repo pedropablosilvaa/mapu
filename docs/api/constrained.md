@@ -1,0 +1,3 @@
+# Constrained models
+
+::: mapu.constrained

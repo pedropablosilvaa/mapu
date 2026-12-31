@@ -5,7 +5,7 @@ description: Compare mapu numerically with R vegan, add or change parity cases, 
 
 # Parity with vegan
 
-`tests/parity/cases.py` pairs an R expression with a Python one. pytest checks
+`tests/parity/cases*.py` pair an R expression with a Python one. pytest checks
 the Python side against frozen R values; `tools/parity.py` runs R itself.
 
 ## Add a case

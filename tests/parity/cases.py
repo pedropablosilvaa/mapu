@@ -8,17 +8,19 @@ Names available to the R expressions: ``dune``, ``dune.env``, ``envnum`` and
 ``Y``. Names available to the Python expressions: ``m`` (mapu), ``np``,
 ``dune`` (DataFrame), ``X`` (its ndarray), ``env``, ``envnum``, ``Y`` and
 ``axes()`` (an empty plot).
+``perms`` is the same permutation matrix on both sides (counted from 1 in R),
+so that p-values can be compared exactly.
 Matrices are flattened column-major on both sides.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Any, Optional
 
 import matplotlib
 import numpy as np
 import pandas as pd
+from scipy.cluster.hierarchy import linkage
 from scipy.spatial import ConvexHull
 
 matplotlib.use("Agg")
@@ -26,22 +28,10 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 import mapu  # noqa: E402
 
-
-@dataclass(frozen=True)
-class Case:
-    """One numerical comparison between vegan and mapu."""
-
-    id: str
-    func: str  # name in mapu.__all__
-    r: str
-    py: str
-    rtol: float = 1e-7
-    atol: float = 1e-9
-
-    @property
-    def known_issue(self) -> Optional[str]:
-        """Reason this case is a strict xfail, or None if it must pass."""
-        return KNOWN_ISSUES.get(self.id)
+from .case import KNOWN_ISSUES, Case  # noqa: E402, F401
+from .cases_community import COMMUNITY  # noqa: E402
+from .cases_constrained import CONSTRAINED  # noqa: E402
+from .cases_fitting import FITTING  # noqa: E402
 
 
 def namespace() -> dict[str, Any]:
@@ -63,9 +53,17 @@ def namespace() -> dict[str, Any]:
         "X": dune.to_numpy(dtype=float),
         "env": env,
         "ConvexHull": ConvexHull,
+        "linkage": linkage,
         "axes": lambda: plt.figure(clear=True, num="parity").gca(),
         "envnum": envnum,
         "Y": envnum[["A1"]].to_numpy(),
+        "perms": np.array(
+            [
+                np.argsort((np.arange(1, 21) * i * 7919 + i**2 * 31) % 10007)
+                for i in range(1, 200)
+            ]
+        ),
+        "tab": lambda t: t.to_numpy(dtype=float),
     }
 
 
@@ -73,6 +71,7 @@ def namespace() -> dict[str, Any]:
 # labels, not the internal level codes, are converted to numbers.
 R_SETUP = """
 suppressPackageStartupMessages(library(vegan))
+pdf(NULL)  # vegan draws while it computes: do not leave Rplots.pdf behind
 data(dune); data(dune.env)
 num <- function(x) as.numeric(as.character(x))
 envnum <- data.frame(A1 = dune.env$A1, Moisture = num(dune.env$Moisture),
@@ -80,6 +79,7 @@ envnum <- data.frame(A1 = dune.env$A1, Moisture = num(dune.env$Moisture),
 Y <- as.matrix(envnum[, "A1", drop = FALSE])
 codes <- function(x) utf8ToInt(paste(x, collapse = "|"))
 unord <- function(x) factor(as.character(x))
+perms <- t(sapply(1:199, function(i) order((1:20 * i * 7919 + i^2 * 31) %% 10007)))
 flat <- function(x) as.numeric(if (is.data.frame(x)) as.matrix(x) else x)
 """
 
@@ -116,12 +116,6 @@ def _decostand(method: str, margin: int) -> Case:
         f'decostand(dune, "{method}", MARGIN={margin})',
         f'm.decostand(dune, "{method}", margin={margin})',
     )
-
-
-# Case id -> why mapu does not match vegan yet. Every entry is a strict xfail:
-# fixing the function makes the test XPASS and fail, so the entry must be
-# removed in the same change. Never add an entry to silence a regression.
-KNOWN_ISSUES: dict[str, str] = {}
 
 
 _R_PARTIAL = "{}(dune ~ A1 + Management + Condition(Moisture), dune.env{})"
@@ -212,7 +206,7 @@ CASES: list[Case] = [
         "specaccum",
         "specaccum",
         'specaccum(dune, "exact")$richness',
-        "m.specaccum(dune, permutations=4000, rng=1)['richness']",
+        "m.specaccum(dune, 'random', permutations=4000, rng=1)['richness']",
         rtol=0.01,
     ),
     Case(
@@ -465,7 +459,7 @@ CASES: list[Case] = [
         "metaMDS-stress",
         "metaMDS",
         "{set.seed(1); metaMDS(dune, trace=0, trymax=50)$stress}",
-        "m.metaMDS(dune, trymax=20)['stress']",
+        "m.metaMDS(dune, trymax=20, rng=1)['stress']",
         rtol=1e-4,
     ),
     Case("rda-pca", "rda", "rda(dune)$CA$eig", "m.rda(dune)['CA']['eigenvalues']"),
@@ -541,14 +535,14 @@ CASES: list[Case] = [
         "metaMDS-autotransform",
         "metaMDS",
         "{set.seed(1); metaMDS(dune^2, trace=0, trymax=50)$stress}",
-        "m.metaMDS(dune**2)['stress']",
+        "m.metaMDS(dune**2, rng=1)['stress']",
         rtol=1e-3,
     ),
     Case(
         "metaMDS-shape",
         "metaMDS",
         "{set.seed(1); d <- dist(metaMDS(dune, trace=0, trymax=50)$points); d/max(d)}",
-        "(lambda d: d / d.max())(m.vegdist(m.metaMDS(dune)['points'], 'euclidean'))",
+        "(lambda d: d / d.max())(m.vegdist(m.metaMDS(dune, rng=1)['points'], 'euclidean'))",
         rtol=0,
         atol=1e-2,  # iterative solution of a flat objective
     ),
@@ -921,7 +915,10 @@ CASES: list[Case] = [
         "cascadeKM",
         "cascadeKM",
         "{set.seed(1); cascadeKM(dune, 2, 5, iter=200)$results['calinski',]}",
-        "m.cascadeKM(dune, 2, 5, n_init=50)['results']['CH_score']",
+        "m.cascadeKM(dune, 2, 5, n_init=100, rng=1)['results']['CH_score']",
         rtol=0.01,
     ),
+    *CONSTRAINED,
+    *FITTING,
+    *COMMUNITY,
 ]

@@ -1,8 +1,13 @@
 import warnings
+from typing import Optional, Union
 
 import numpy as np
 import pandas as pd
-from typing import Union
+from scipy.optimize import brentq, minimize_scalar
+from scipy.special import gammaln
+
+from mapu._permute import Permutations, Rng, permutation_matrix
+from mapu._result import Result
 
 
 def diversity(
@@ -74,9 +79,7 @@ def diversity(
     elif index == "simpson.unb":
         # Unbiased Simpson
         # D = 1 - sum(x * (x-1)) / (N * (N-1))
-        x_counts = (
-            x_arr  # Assuming integer counts, but works with floats structurally too
-        )
+        x_counts = x_arr
         N = totals
         with np.errstate(divide="ignore", invalid="ignore"):
             # sum(p*p) in unbiased form
@@ -111,70 +114,115 @@ def specnumber(x: Union[np.ndarray, pd.DataFrame], margin: int = 1) -> np.ndarra
     return np.sum(x_arr > 0, axis=1)
 
 
+def _missing_probability(counts: np.ndarray, total: float, sample) -> np.ndarray:
+    """Probability that each species is absent from a sample of individuals."""
+    left = total - counts
+    with np.errstate(invalid="ignore"):
+        log_p = (
+            gammaln(left + 1)
+            - gammaln(left - sample + 1)
+            - gammaln(total + 1)
+            + gammaln(total - sample + 1)
+        )
+    return np.where(left >= sample, np.exp(log_p), 0)
+
+
 def specaccum(
     x: Union[np.ndarray, pd.DataFrame],
-    method: str = "random",
-    permutations: int = 100,
-    rng: Union[np.random.Generator, int, None] = None,
+    method: str = "exact",
+    permutations: Permutations = 100,
+    rng: Rng = None,
 ) -> dict:
     """
-    Species Accumulation Curves.
+    Species accumulation curves.
 
-    Mimics `vegan::specaccum(method="random")`.
+    Mimics `vegan::specaccum`.
 
     Parameters
     ----------
     x : array-like
-        Community data matrix (rows are sites, columns are species).
-    method : str
-        Currently only "random" method is implemented.
-    permutations : int
-        Number of random permutations for the "random" method.
+        Community data matrix (sites x species).
+    method : str, default "exact"
+        - "exact": expected richness of any subset of sites (Mao Tau).
+        - "random": mean of random orders of the sites.
+        - "collector": sites in the order of the data.
+        - "coleman": expectation of Coleman et al. (1982).
+        - "rarefaction": individuals instead of sites; needs counts.
+    permutations : int or array-like, default 100
+        Number of random orders, or a matrix with one order (counted from 0)
+        per row; only for "random".
     rng : numpy.random.Generator or int, optional
         Random generator or seed.
 
     Returns
     -------
     dict
-        "sites": Array of site indices (1 to N)
-        "richness": Mean accumulated species richness across permutations
-        "sd": Standard deviation of accumulated richness
+        "sites": numbers of sites; "richness": expected number of species;
+        "sd": its standard deviation, None for "collector"; "method".
+        "rarefaction" adds "individuals", and its "sites" are not whole numbers.
     """
-    x_arr = np.asarray(x)
-    n_sites, n_species = x_arr.shape
+    data = np.asarray(x, dtype=float)
+    present = data > 0
+    n = len(data)
+    sites = np.arange(1, n + 1)
+    out = {"sites": sites, "method": method}
+    if method == "collector":
+        richness = np.sum(np.maximum.accumulate(present), axis=1)
+        return Result({**out, "richness": richness.astype(float), "sd": None})
+    if method == "random":
+        orders = permutation_matrix(permutations, n, rng=rng)
+        curves = np.empty((len(orders), n))
+        for i, order in enumerate(orders):
+            first = np.where(present.any(axis=0), present[order].argmax(axis=0), n)
+            curves[i] = np.cumsum(np.bincount(first, minlength=n + 1)[:n])
+        return Result(
+            {**out, "richness": curves.mean(axis=0), "sd": curves.std(0, ddof=1)}
+        )
 
-    if method != "random":
-        raise ValueError("Only method='random' is supported right now.")
-
-    accum_matrix = np.zeros((permutations, n_sites))
-
-    rng = np.random.default_rng(rng)
-    for p in range(permutations):
-        # random ordering of sites
-        perm = rng.permutation(n_sites)
-        shuffled_x = x_arr[perm]
-
-        # Binary occurrence
-        occ = (shuffled_x > 0).astype(int)
-
-        # Cumulative sum across sites
-        cum_occ = np.cumsum(occ, axis=0)
-
-        # For each step, count how many species have cumulative occurrence > 0
-        richness = np.sum(cum_occ > 0, axis=1)
-        accum_matrix[p, :] = richness
-
-    mean_richness = np.mean(accum_matrix, axis=0)
-    sd_richness = np.std(accum_matrix, axis=0, ddof=1)
-
-    return {
-        "sites": np.arange(1, n_sites + 1),
-        "richness": mean_richness,
-        "sd": sd_richness,
-    }
-
-
-from scipy.special import gammaln
+    frequency = present.sum(axis=0)
+    if method == "exact":
+        missing = _missing_probability(frequency, n, sites[:, None])
+        spread = np.sqrt(missing * (1 - missing))
+        # Species occur together or apart, which changes the variance
+        centred = present - present.mean(axis=0)
+        size = np.linalg.norm(centred, axis=0)
+        centred = np.divide(centred, size, out=np.zeros_like(centred), where=size > 0)
+        variance = np.sum((spread @ centred.T) ** 2, axis=1)
+        return Result(
+            {**out, "richness": np.sum(1 - missing, axis=1), "sd": np.sqrt(variance)}
+        )
+    if method == "coleman":
+        found = 1 - (1 - sites[:, None] / n) ** frequency[frequency > 0]
+        variance = np.sum(found * (1 - found), axis=1)
+        return Result({**out, "richness": found.sum(axis=1), "sd": np.sqrt(variance)})
+    if method == "rarefaction":
+        if np.any(data != np.floor(data)):
+            raise ValueError("method 'rarefaction' needs counts (integers)")
+        counts = data.sum(axis=0)
+        counts = counts[counts > 0]
+        total = counts.sum()
+        individuals = np.round(np.linspace(total / n, total, n))
+        richness, sd = np.empty(n), np.empty(n)
+        for i, sample in enumerate(individuals):
+            missing = _missing_probability(counts, total, sample)
+            both = _missing_probability(counts[:, None] + counts, total, sample)
+            covariance = both - np.outer(missing, missing)
+            np.fill_diagonal(covariance, missing * (1 - missing))
+            richness[i] = np.sum(1 - missing)
+            sd[i] = np.sqrt(max(covariance.sum(), 0))
+        return Result(
+            {
+                **out,
+                "sites": individuals / total * n,
+                "richness": richness,
+                "sd": sd,
+                "individuals": individuals,
+            }
+        )
+    raise ValueError(
+        "method must be 'exact', 'random', 'collector', 'coleman' or"
+        f" 'rarefaction', got {method!r}"
+    )
 
 
 def rarefy(x: Union[np.ndarray, pd.DataFrame], sample: int) -> np.ndarray:
@@ -261,15 +309,25 @@ def renyi(
     return pd.DataFrame(out, index=index, columns=columns)
 
 
-from scipy.optimize import brentq
-
-
 def fisher_alpha(x: Union[np.ndarray, pd.DataFrame], margin: int = 1) -> np.ndarray:
     """
-    Fisher's log-series alpha.
+    Fisher's alpha, the diversity of the logarithmic series.
 
-    Mimics `vegan::fisher.alpha`.
-    Estimates the parameter alpha in S = alpha * ln(1 + N/alpha).
+    Mimics `vegan::fisher.alpha`: alpha is the solution of
+    ``S = alpha * ln(1 + N / alpha)`` for S species and N individuals. See
+    :func:`fisherfit` for the expected frequencies.
+
+    Parameters
+    ----------
+    x : array-like
+        Community counts.
+    margin : int, default 1
+        1 = one value per row, 2 = one per column.
+
+    Returns
+    -------
+    np.ndarray
+        Alpha; NaN with less than two species, or if all are singletons.
     """
     x_arr = np.asarray(x, dtype=float)
     if margin == 2:
@@ -454,20 +512,21 @@ def taxondive(
 
 def rad_null(x: Union[np.ndarray, pd.DataFrame]) -> Union[np.ndarray, pd.DataFrame]:
     """
-    Fits Broken Stick rank-abundance distributions.
+    Fit the broken stick (null) rank-abundance model.
 
-    Mimics `vegan::radfit` (null model). Evaluates theoretically bounded
-    null abundances across ranked species distributions natively for each plot.
+    Mimics `vegan::rad.null`: the individuals of a site are divided at random among
+    its species, which has no parameters to estimate.
 
     Parameters
     ----------
     x : array-like
-        Community data matrix.
+        Community data matrix, or the counts of one site.
 
     Returns
     -------
     array-like
-        Expected abundance array structured by decreasing rank.
+        Expected abundances by decreasing rank, one row per site, padded with
+        zeros beyond the number of species of the site.
     """
     x_arr = np.atleast_2d(np.asarray(x, dtype=float))
     out = np.zeros_like(x_arr)
@@ -552,39 +611,35 @@ def adipart(
     group: Union[np.ndarray, list, pd.Series] = None,
 ) -> dict:
     """
-    Additive Diversity Partitioning.
+    Additive diversity partitioning.
 
-    Mimics `vegan::adipart`. Partitions structurally variances explicitly
-    generating local Alpha nested bounds offsetting strictly matching Gamma representations,
-    mapping structurally linear Beta variances limits explicitly natively.
+    Mimics the statistic of `vegan::adipart` for one grouping level, without its
+    null model; see :func:`hiersimu` for tests at several levels.
 
     Parameters
     ----------
     x : array-like
-        Community data matrix.
-    index : str
-        Diversity string mapped recursively ("shannon", "simpson").
+        Community data matrix (sites x species).
+    index : str, default "shannon"
+        Index of :func:`diversity`.
     group : array-like
-        Site categorical distributions identifying grouping clusters.
+        Group of each site; sites are pooled within groups.
 
     Returns
     -------
     dict
-        "alpha": Intra-class cluster mean structures.
-        "beta": Dis-similarity representations mapping constraints.
-        "gamma": Globally mapped variance limit structure bounds.
+        "alpha": mean diversity of the groups; "beta": gamma - alpha; "gamma":
+        diversity of the pooled data. Empty if ``group`` is None.
     """
     x_arr = np.asarray(x, dtype=float)
     if group is None:
-        return {}
+        return Result({})
 
     g_arr = np.asarray(group)
     unique_groups = np.unique(g_arr)
 
     pooled_gamma = np.sum(x_arr, axis=0)
 
-    # We must explicitly convert 1D array pool into [1, p] shape
-    # to evaluate diversity across a 1-site pseudo pool safely natively
     gamma_val = np.asarray(diversity(pooled_gamma.reshape(1, -1), index=index)).item()
 
     group_alphas = []
@@ -598,7 +653,7 @@ def adipart(
     mean_alpha = np.mean(group_alphas)
     beta = gamma_val - mean_alpha
 
-    return {"alpha": mean_alpha, "beta": beta, "gamma": gamma_val}
+    return Result({"alpha": mean_alpha, "beta": beta, "gamma": gamma_val})
 
 
 def multipart(
@@ -630,7 +685,7 @@ def multipart(
         "gamma": diversity of the pooled data. Empty if ``group`` is None.
     """
     if group is None:
-        return {}
+        return Result({})
     if index not in ("shannon", "simpson", "invsimpson"):
         raise ValueError(
             f"index must be 'shannon', 'simpson' or 'invsimpson', got {index!r}"
@@ -646,10 +701,7 @@ def multipart(
     pooled = np.array([x_arr[g_arr == g].sum(axis=0) for g in np.unique(g_arr)])
     alpha = float(np.mean(hill(pooled)))
     gamma = float(hill(x_arr.sum(axis=0, keepdims=True))[0])
-    return {"alpha": alpha, "beta": gamma / alpha, "gamma": gamma}
-
-
-from scipy.optimize import minimize_scalar
+    return Result({"alpha": alpha, "beta": gamma / alpha, "gamma": gamma})
 
 
 def rad_zipf(x: Union[np.ndarray, pd.DataFrame]) -> np.ndarray:
@@ -794,11 +846,21 @@ def rrarefy(
 
 def estimateR(x: Union[np.ndarray, pd.DataFrame]) -> pd.DataFrame:
     """
-    Extrapolated richness estimator.
+    Extrapolated species richness of each site from its rare species.
 
-    Mimics `vegan::estimateR`. Structurally computes explicitly missing
-    Chao1 and ACE theoretical populations limits seamlessly relying strictly on
-    singletons and doubletons dynamically mapped across spatial plots inherently.
+    Mimics `vegan::estimateR`, without standard errors.
+
+    Parameters
+    ----------
+    x : array-like
+        Community counts (sites x species).
+
+    Returns
+    -------
+    pd.DataFrame
+        One column per site and three rows: "S.obs", the observed richness;
+        "S.chao1", the bias-corrected Chao estimate; "S.ACE", the abundance-based
+        coverage estimate, where species with up to 10 individuals are rare.
     """
     x_arr = np.asarray(x, dtype=float)
     is_df = isinstance(x, pd.DataFrame)
@@ -901,7 +963,7 @@ def _accumulate(x, permutations, rng, statistic, columns) -> dict:
     )
     sites = np.arange(1, len(x_arr) + 1)
     mean = pd.DataFrame(results.mean(axis=0), index=sites, columns=columns)
-    return {"sites": sites, "mean": mean, "results": results}
+    return Result({"sites": sites, "mean": mean, "results": results})
 
 
 def renyiaccum(
@@ -1062,4 +1124,187 @@ def radfit(x: Union[np.ndarray, pd.DataFrame]) -> dict:
         index=np.arange(1, len(observed) + 1),
     )
     rss = models.sub(observed, axis=0).pow(2).sum().to_frame("RSS")
-    return {"models": models, "RSS": rss, "observed": observed}
+    return Result({"models": models, "RSS": rss, "observed": observed})
+
+
+def rarecurve(
+    x: Union[np.ndarray, pd.DataFrame],
+    step: int = 1,
+    sample: Optional[int] = None,
+    ax=None,
+    plot: bool = False,
+) -> pd.DataFrame:
+    """
+    Rarefaction curve of each site.
+
+    Mimics `vegan::rarecurve`.
+
+    Parameters
+    ----------
+    x : array-like
+        Community data matrix of counts. Empty sites are left out.
+    step : int, default 1
+        Step between sample sizes.
+    sample : int, optional
+        Sample size to mark in the plot.
+    ax : matplotlib.axes.Axes, optional
+        Draw the curves there.
+    plot : bool, default False
+        Draw the curves on a new figure.
+
+    Returns
+    -------
+    pd.DataFrame
+        Columns "Site", "Sample" (number of individuals) and "Species"
+        (expected richness).
+    """
+    if step != int(step) or step < 1:
+        raise ValueError(f"step must be a positive integer, got {step}")
+    data = np.asarray(x, dtype=float)
+    if not np.all(data >= 0) or np.any(data != np.floor(data)):
+        raise ValueError("rarecurve needs counts (non-negative integers)")
+    names = x.index if isinstance(x, pd.DataFrame) else np.arange(1, len(data) + 1)
+    curves = []
+    for name, row in zip(names, data):
+        counts, species = np.unique(row[row > 0], return_counts=True)
+        if not len(counts):
+            continue
+        total = counts @ species
+        samples = np.append(np.arange(1, total, step), total)
+        # Species with equal counts have equal probabilities
+        missing = _missing_probability(counts, total, samples[:, None])
+        curves.append(
+            pd.DataFrame(
+                {
+                    "Site": name,
+                    "Sample": samples.astype(int),
+                    "Species": (1 - missing) @ species,
+                }
+            )
+        )
+    if not curves:
+        raise ValueError("all sites are empty")
+    out = pd.concat(curves, ignore_index=True)
+    if plot or ax is not None:
+        if ax is None:
+            import matplotlib.pyplot as plt
+
+            _, ax = plt.subplots()
+        for curve in curves:
+            ax.plot(curve["Sample"], curve["Species"], lw=1)
+            last = curve.iloc[-1]
+            ax.annotate(str(last["Site"]), (last["Sample"], last["Species"]))
+        if sample is not None:
+            ax.axvline(sample, color="grey", lw=0.8)
+        ax.set(xlabel="Sample size", ylabel="Species")
+    return out
+
+
+def fisherfit(x: Union[np.ndarray, pd.Series]) -> dict:
+    """
+    Fit Fisher's logarithmic series to the abundances of a community.
+
+    Mimics `vegan::fisherfit`.
+
+    Parameters
+    ----------
+    x : array-like
+        Counts of the species of one community.
+
+    Returns
+    -------
+    dict
+        "alpha": Fisher's diversity; "nuisance": parameter x of the series;
+        "fisher": Series with the number of species of each abundance;
+        "fitted": expected values for the same abundances.
+    """
+    counts = np.asarray(x, dtype=float).ravel()
+    if not np.all(counts >= 0) or np.any(counts != np.floor(counts)):
+        raise ValueError("fisherfit needs counts (non-negative integers)")
+    counts = counts[counts > 0]
+    n, s = counts.sum(), len(counts)
+    if s == 0:
+        raise ValueError("the community is empty")
+    if s == n:
+        raise ValueError("alpha is infinite: all species are singletons")
+
+    def excess(log_alpha):
+        alpha = np.exp(log_alpha)
+        return alpha * np.log1p(n / alpha) - s
+
+    alpha = float(np.exp(brentq(excess, np.log(1e-9), np.log(1e12), xtol=1e-13)))
+    nuisance = n / (n + alpha)
+    values, species = np.unique(counts.astype(int), return_counts=True)
+    return Result(
+        {
+            "alpha": alpha,
+            "nuisance": nuisance,
+            "fisher": pd.Series(species, index=values),
+            "fitted": pd.Series(alpha * nuisance**values / values, index=values),
+        }
+    )
+
+
+def prestonfit(x: Union[np.ndarray, pd.Series], tiesplit: bool = True) -> dict:
+    """
+    Fit Preston's log-normal model to the abundances of a community.
+
+    Mimics `vegan::prestonfit`: a Poisson regression of the number of species
+    in each octave (doubling class) of abundance.
+
+    Parameters
+    ----------
+    x : array-like
+        Counts of the species of one community.
+    tiesplit : bool, default True
+        Divide species whose abundance is a power of 2 between two octaves.
+
+    Returns
+    -------
+    dict
+        "mode", "width" and "S0" (height) of the curve, NaN if it has no
+        maximum; "freq" and "fitted": Series with the observed and fitted number
+        of species of each octave.
+    """
+    counts = np.asarray(x, dtype=float).ravel()
+    if not np.all(counts >= 0) or np.any(counts != np.floor(counts)):
+        raise ValueError("prestonfit needs counts (non-negative integers)")
+    # frexp is exact, unlike the logarithm: counts are fraction * 2**exponent
+    fraction, exponent = np.frexp(counts[counts > 0])
+    power = fraction == 0.5
+    octave = np.where(power, exponent - 1, exponent)
+    freq = np.bincount(octave, np.where(power & tiesplit, 0.5, 1.0), octave.max() + 2)
+    if tiesplit:
+        freq += np.bincount(octave[power] + 1, minlength=len(freq)) / 2
+    octaves = np.flatnonzero(freq > 0).astype(float)
+    freq = freq[freq > 0]
+    if len(freq) < 3:
+        raise ValueError(f"needs at least 3 octaves with species, got {len(freq)}")
+
+    design = np.vander(octaves, 3, increasing=True)
+    fitted = freq + 0.1
+    beta = np.zeros(3)
+    for _ in range(100):  # iteratively reweighted least squares
+        response = np.log(fitted) + (freq - fitted) / fitted
+        root = np.sqrt(fitted)
+        new = np.linalg.lstsq(design * root[:, None], response * root, rcond=None)[0]
+        fitted = np.exp(design @ new)
+        converged = np.allclose(new, beta, rtol=1e-10, atol=1e-12)
+        beta = new
+        if converged:
+            break
+    mode = width = height = np.nan
+    if beta[2] < 0:
+        mode = -beta[1] / 2 / beta[2]
+        width = np.sqrt(-1 / 2 / beta[2])
+        height = np.exp(beta[0] - beta[1] ** 2 / 4 / beta[2])
+    index = octaves.astype(int)
+    return Result(
+        {
+            "mode": float(mode),
+            "width": float(width),
+            "S0": float(height),
+            "freq": pd.Series(freq, index=index),
+            "fitted": pd.Series(fitted, index=index),
+        }
+    )

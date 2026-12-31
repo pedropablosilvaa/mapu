@@ -4,6 +4,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-31
+
+### Licence
+
+- mapu is now distributed under the GPL-2, the licence of vegan, of which it is
+  a derivative. Version 0.1.0 was labelled MIT.
+
 ### Changed results
 
 These functions returned values that differed from vegan. Re-run analyses that
@@ -12,6 +19,10 @@ used them.
 - `metaMDS`: new optimiser that reaches vegan's stress (0.1183 on `dune`, was
   0.1211). Transforms data with large values like vegan (`autotransform=True`),
   rotates to principal components and makes 20 random starts by default, not 10.
+- `metaMDS`: points have half-change scaling, as in vegan, so that one unit
+  halves the similarity of two sites. They had unit root mean square radius.
+- `specaccum`: the default method is "exact", vegan's default. Use
+  `method="random"` for the previous behaviour.
 - `capscale`: eigenvalues are no longer divided by n - 1, unless some
   dissimilarity reaches 4, as in vegan.
 - `betadisper`: distances to the spatial median by default; use
@@ -65,6 +76,27 @@ used them.
 
 ### Added
 
+- Constrained models: `dbrda`; `anova_cca` for any of them, by terms, margins,
+  axes or contrasts; `ordistep`, `ordiR2step`, `RsquareAdj`, `vif_cca`,
+  `goodness`, `inertcomp`, `eigenvals`; `model_terms` for formulas with
+  interactions. `capscale` accepts `sqrt_dist` and `add`.
+- `adonis2`: several terms, interactions, continuous variables, conditions and
+  strata.
+- `decorana` and `downweight`; `monoMDS`, `MDSrotate`, `stressplot`; `protest`,
+  `ordisurf`, and factors in `envfit`. `metaMDS` returns species scores.
+- `betadiver`, `raupcrick`, `taxa2dist`, `treedive`, `treedist`, `treeheight`.
+- `nestedtemp`, `nestedchecker`, `nestedn0`, `nesteddisc`, `nestedbetasor`,
+  `nestedbetajac`, `hiersimu`; null models "r1", "r2" and "curveball".
+- `rarecurve`, `fisherfit`, `prestonfit`; methods "exact", "collector",
+  "coleman" and "rarefaction" in `specaccum`.
+- `mantel_partial`, `permutest_betadisper`. `betadisper` returns group
+  centroids, coordinates and eigenvalues.
+- `strata`, and ready permutation matrices in `permutations`, in most permutation
+  tests.
+- Items of results are also attributes, such as `result.points`. Tests always
+  have "statistic", "p_value" and "permutations", besides their previous keys.
+- Optional extra `fast`, which compiles slow loops with numba.
+
 - Constrained and partial `cca`, partial `rda` and `capscale` (`Z`),
   `rda(scale=True)`, factors as constraints, and scores, biplot and ranks in the
   results. New function `scores` scales them as vegan does.
@@ -82,6 +114,9 @@ used them.
   and `plimit` in `dispweight`; "hult" and "hill" in `coverscale`.
 
 ### Performance
+
+- `metaMDS`, `permatswap` and `oecosimu` with swap models are faster, mainly with
+  `pip install "mapu[fast]"`.
 
 - Permutation tests (`anosim`, `adonis`, `mrpp`, `mantel`, `envfit`,
   `anova_rda`), `rarefy`, `renyi` and `poolaccum` are vectorised. Compare with

@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import rankdata
 from typing import Optional, Union
+from mapu._result import Result
 
 # Margin used by vegan when none is given: 1 = sites, 2 = species.
 _DEFAULT_MARGIN = {"max": 2, "freq": 2, "range": 2, "standardize": 2}
@@ -288,7 +289,7 @@ def dispweight(
     if isinstance(x, pd.DataFrame):
         out = pd.DataFrame(out, index=x.index, columns=x.columns)
         D, p, weights = (pd.Series(v, index=x.columns) for v in (D, p, weights))
-    return {"x": out, "D": D, "p": p, "weights": weights}
+    return Result({"x": out, "D": D, "p": p, "weights": weights})
 
 
 def coverscale(
