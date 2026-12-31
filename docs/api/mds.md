@@ -1,0 +1,3 @@
+# Multidimensional scaling
+
+::: mapu.mds

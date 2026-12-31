@@ -1,0 +1,200 @@
+vegan	mapu	R files	man	native
+adipart	adipart	adipart.R adipart.default.R adipart.formula.R	adipart.Rd	-
+adonis	-	vegan-defunct.R	vegan-defunct.Rd	-
+adonis2	adonis	adonis.R	adonis.Rd	-
+anosim	anosim	anosim.R	anosim.Rd	-
+anova.cca	anova_rda	anova.cca.R	anova.cca.Rd	-
+as.fisher	-	as.fisher.R	fisherfit.Rd	-
+as.mcmc.oecosimu	-	vegan-defunct.R	vegan-defunct.Rd	-
+as.mcmc.permat	-	-	vegan-defunct.Rd	-
+as.mlm	-	vegan-defunct.R	vegan-defunct.Rd	-
+as.preston	-	as.preston.R	fisherfit.Rd	-
+as.rad	-	as.rad.R	radfit.Rd	-
+avgdist	-	avgdist.R	avgdist.Rd	-
+beals	beals	beals.R	beals.Rd	-
+betadisper	betadisper	betadisper.R	betadisper.Rd	dblcen
+betadistances	-	betadistances.R	betadisper.Rd	-
+betadiver	betadiver	betadiver.R	betadiver.Rd	-
+bgdispersal	-	bgdispersal.R	bgdispersal.Rd	-
+bioenv	bioenv	bioenv.R bioenv.default.R bioenv.formula.R	bioenv.Rd	-
+bioenvdist	-	bioenv.default.R	bioenv.Rd	-
+bstick	-	bstick.R bstick.cca.R bstick.default.R	screeplot.cca.Rd	-
+ca	-	ca.R	cca.Rd	-
+calibrate	-	calibrate.R calibrate.cca.R	predict.cca.Rd	-
+capscale	capscale	capscale.R	dbrda.Rd	-
+cascadeKM	cascadeKM	cascadeKM.R	cascadeKM.Rd	-
+cca	cca	cca.R cca.default.R cca.formula.R	cca.Rd	-
+CCorA	-	CCorA.R	CCorA.Rd	-
+chaodist	-	designdist.R	designdist.Rd	do_chaoterms do_minterms
+cIndexKM	-	cIndexKM.R	cascadeKM.Rd	-
+clamtest	-	clamtest.R	clamtest.Rd	-
+commsim	-	commsim.R	commsim.Rd	-
+commsimulator	-	vegan-defunct.R	vegan-defunct.Rd	-
+contribdiv	-	contribdiv.R	contribdiv.Rd	-
+coverscale	coverscale	coverscale.R	vegemite.Rd	-
+cutreeord	-	as.hclust.spantree.R	reorder.hclust.Rd	-
+dbrda	dbrda	dbrda.R	dbrda.Rd	-
+decobackstand	-	decostand.R	decostand.Rd	-
+decorana	decorana	decorana.R	decorana.Rd	do_decorana
+decostand	decostand	decostand.R	decostand.Rd	-
+designdist	designdist	designdist.R	designdist.Rd	do_chaoterms do_minterms
+designdist2	-	designdist.R	designdist.Rd	do_chaoterms do_minterms
+dispindmorisita	dispindmorisita	dispindmorisita.R	dispindmorisita.Rd	-
+dispweight	dispweight	dispweight.R	dispweight.Rd	-
+dist2xy	-	dist2xy.R	MDSaddpoints.Rd	-
+distconnected	-	distconnected.R	distconnected.Rd	stepabyss
+diversity	diversity	diversity.R	diversity.Rd	-
+downweight	downweight	downweight.R	decorana.Rd	-
+drarefy	drarefy	rrarefy.R	rarefy.Rd	do_rrarefy
+eigengrad	-	eigengrad.R	wascores.Rd	-
+eigenvals	eigenvals	eigenvals.R	eigenvals.Rd	-
+envfit	envfit	envfit.R envfit.default.R envfit.formula.R	envfit.Rd	-
+estaccumR	-	estaccumR.R	specpool.Rd	-
+estimateR	estimateR	estimateR.R estimateR.data.frame.R estimateR.default.R estimateR.matrix.R	specpool.Rd	-
+eventstar	-	eventstar.R	eventstar.Rd	-
+factorfit	-	factorfit.R	envfit.Rd	do_goffactor
+fieller.MOStest	-	fieller.MOStest.R	MOStest.Rd	-
+fisher.alpha	fisher_alpha	fisher.alpha.R	diversity.Rd	-
+fisherfit	fisherfit	fisherfit.R	fisherfit.Rd	-
+fitspecaccum	-	fitspecaccum.R	specaccum.Rd	-
+gdispweight	-	gdispweight.R	dispweight.Rd	-
+goodness	goodness	goodness.R goodness.cca.R	goodness.cca.Rd	-
+hiersimu	hiersimu	hiersimu.R hiersimu.default.R hiersimu.formula.R	adipart.Rd	-
+indpower	-	indpower.R	indpower.Rd	-
+inertcomp	inertcomp	inertcomp.R	goodness.cca.Rd	-
+initMDS	-	initMDS.R	metaMDS.Rd	-
+intersetcor	-	intersetcor.R	goodness.cca.Rd	-
+isomap	isomap	isomap.R	isomap.Rd	-
+isomapdist	-	isomapdist.R	isomap.Rd	-
+kendall.global	-	kendall.global.R	kendall.global.Rd	-
+kendall.post	-	kendall.post.R	kendall.global.Rd	-
+linestack	-	linestack.R	linestack.Rd	-
+make.cepnames	make_cepnames	make.cepnames.R	make.cepnames.Rd	-
+make.commsim	-	make.commsim.R	commsim.Rd	do_abuswap do_backtrack do_curveball do_greedyqswap do_qswap do_swap
+mantel	mantel	mantel.R	mantel.Rd	-
+mantel.correlog	mantel_correlog	mantel.correlog.R	mantel.correlog.Rd	-
+mantel.partial	-	mantel.partial.R	mantel.Rd	-
+MDSaddpoints	-	MDSaddpoints.R	MDSaddpoints.Rd	monoMDS
+MDSrotate	MDSrotate	MDSrotate.R	MDSrotate.Rd	-
+meandist	meandist	meandist.R	mrpp.Rd	-
+metaMDS	metaMDS	metaMDS.R	metaMDS.Rd	-
+metaMDSdist	-	metaMDSdist.R	metaMDS.Rd	-
+metaMDSiter	-	metaMDSiter.R	metaMDS.Rd	-
+metaMDSredist	-	metaMDSredist.R	metaMDS.Rd	-
+monoMDS	monoMDS	monoMDS.R	monoMDS.Rd	monoMDS
+MOStest	-	MOStest.R	MOStest.Rd	-
+mrpp	mrpp	mrpp.R	mrpp.Rd	-
+mso	-	mso.R	mso.Rd	-
+msoplot	-	msoplot.R	mso.Rd	-
+multipart	multipart	multipart.R multipart.default.R multipart.formula.R	multipart.Rd	-
+nestedbetajac	nestedbetajac	nestedbetasor.R	nestedtemp.Rd	-
+nestedbetasor	nestedbetasor	nestedbetasor.R	nestedtemp.Rd	-
+nestedchecker	nestedchecker	nestedchecker.R	nestedtemp.Rd	-
+nesteddisc	nesteddisc	nesteddisc.R	nestedtemp.Rd	-
+nestedn0	nestedn0	nestedn0.R	nestedtemp.Rd	-
+nestednodf	nestednodf	nestednodf.R	nestedtemp.Rd	-
+nestedtemp	nestedtemp	nestedtemp.R	nestedtemp.Rd	-
+no.shared	-	no.shared.R	distconnected.Rd	do_vegdist
+nullmodel	-	nullmodel.R	nullmodel.Rd	-
+oecosimu	oecosimu	oecosimu.R	oecosimu.Rd	-
+optspace	-	optspace.R	optspace.Rd	-
+ordConstrained	-	ordConstrained.R	cca.object.Rd	-
+ordiareatest	-	ordiareatest.R	ordihull.Rd	-
+ordiArrowMul	-	ordiArrowMul.R	ordiArrowTextXY.Rd	-
+ordiarrows	-	ordiarrows.R	ordiarrows.Rd	-
+ordiArrowTextXY	-	ordiArrowTextXY.R	ordiArrowTextXY.Rd	-
+ordibar	-	ordibar.R	ordihull.Rd	-
+ordicloud	-	vegan-defunct.R	vegan-defunct.Rd	-
+ordicluster	-	ordicluster.R	ordihull.Rd	-
+ordiellipse	ordiellipse	ordiellipse.R	ordihull.Rd	-
+ordigrid	-	ordigrid.R	ordiarrows.Rd	-
+ordihull	ordihull	ordihull.R	ordihull.Rd	-
+ordilabel	-	ordilabel.R	ordilabel.Rd	-
+ordiplot	ordiplot	ordiplot.R	ordiplot.Rd	-
+ordipointlabel	-	ordipointlabel.R	ordipointlabel.Rd	-
+ordiR2step	ordiR2step	ordiR2step.R	ordistep.Rd	-
+ordiresids	-	vegan-defunct.R	vegan-defunct.Rd	-
+ordisegments	-	ordisegments.R	ordiarrows.Rd	-
+ordispider	ordispider	ordispider.R	ordihull.Rd	-
+ordisplom	-	vegan-defunct.R	vegan-defunct.Rd	-
+ordistep	ordistep	ordistep.R	ordistep.Rd	-
+ordisurf	ordisurf	ordisurf.R	ordisurf.Rd	pnpoly
+orditorp	-	orditorp.R	orditorp.Rd	-
+ordixyplot	-	vegan-defunct.R	vegan-defunct.Rd	-
+ordiYbar	-	ordiYbar.R	cca.object.Rd	-
+pasteCall	-	pasteCall.R	vegan-internal.Rd	-
+pca	pca	pca.R	cca.Rd	-
+pcnm	-	pcnm.R	pcnm.Rd	-
+pco	-	pco.R	dbrda.Rd	-
+permatfull	permatfull	permatfull.R	permatfull.Rd	-
+permatswap	permatswap	permatswap.R	permatfull.Rd	-
+permulattice	-	vegan-defunct.R	vegan-defunct.Rd	-
+permustats	-	permustats.R	permustats.Rd	-
+permutest	-	permutest.cca.R	anova.cca.Rd	do_getF
+poolaccum	poolaccum	poolaccum.R	specpool.Rd	-
+postMDS	-	postMDS.R	metaMDS.Rd	-
+prc	prc	prc.R	prc.Rd	-
+prestondistr	-	prestondistr.R	fisherfit.Rd	-
+prestonfit	prestonfit	prestonfit.R	fisherfit.Rd	-
+procrustes	procrustes	procrustes.R	procrustes.Rd	-
+protest	protest	protest.R	procrustes.Rd	-
+rad.lognormal	-	rad.lognormal.R	radfit.Rd	-
+rad.null	rad_null	rad.null.R	radfit.Rd	-
+rad.preempt	rad_preempt	rad.preempt.R	radfit.Rd	-
+rad.zipf	rad_zipf	rad.zipf.R	radfit.Rd	-
+rad.zipfbrot	-	rad.zipfbrot.R	radfit.Rd	-
+radfit	radfit	radfit.R radfit.data.frame.R radfit.default.R	radfit.Rd	-
+radlattice	-	radlattice.R	radfit.Rd	-
+rankindex	-	rankindex.R	rankindex.Rd	-
+rarecurve	rarecurve	rarecurve.R	rarefy.Rd	-
+rarefy	rarefy	rarefy.R	rarefy.Rd	-
+rareslope	-	rareslope.R	rarefy.Rd	-
+raupcrick	raupcrick	raupcrick.R	raupcrick.Rd	-
+rda	rda	rda.R rda.default.R rda.formula.R	cca.Rd	-
+read.cep	-	read.cep.R	read.cep.Rd	-
+renyi	renyi	renyi.R	renyi.Rd	-
+renyiaccum	renyiaccum	renyiaccum.R	renyi.Rd	-
+rrarefy	rrarefy	rrarefy.R	rarefy.Rd	do_rrarefy
+RsquareAdj	RsquareAdj	RsquareAdj.R	RsquareAdj.Rd	-
+scores	scores	scores.R scores.cca.R scores.default.R	scores.Rd	-
+showvarparts	-	showvarparts.R	varpart.Rd	-
+simper	simper	simper.R	simper.Rd	-
+simpson.unb	-	simpson.unb.R	diversity.Rd	-
+smbind	-	smbind.R	nullmodel.Rd	-
+spandepth	-	spandepth.R	spantree.Rd	-
+spantree	spantree	spantree.R	spantree.Rd	primtree
+specaccum	specaccum	specaccum.R	specaccum.Rd	-
+specnumber	specnumber	specnumber.R	diversity.Rd	-
+specpool	specpool	specpool.R	specpool.Rd	-
+specpool2vect	-	specpool2vect.R	specpool.Rd	-
+specslope	-	specslope.R	specaccum.Rd	-
+spenvcor	-	spenvcor.R	goodness.cca.Rd	-
+sppscores	-	sppscores.R	sppscores.Rd	-
+sppscores<-	-	sppscores.R	sppscores.Rd	-
+SSarrhenius	-	SSarrhenius.R	SSarrhenius.Rd	-
+SSgitay	-	SSgitay.R	SSarrhenius.Rd	-
+SSgleason	-	SSgleason.R	SSarrhenius.Rd	-
+SSlomolino	-	SSlomolino.R	SSarrhenius.Rd	-
+stepacross	stepacross	stepacross.R	stepacross.Rd	C_stepacross dykstrapath
+stressplot	stressplot	stressplot.R stressplot.wcmdscale.R	goodness.metaMDS.Rd	-
+swan	-	swan.R	beals.Rd	-
+tabasco	-	tabasco.R	vegemite.Rd	-
+taxa2dist	taxa2dist	taxa2dist.R	taxondive.Rd	-
+taxondive	taxondive	taxondive.R	taxondive.Rd	-
+toCoda	-	toCoda.R	oecosimu.Rd	-
+tolerance	tolerance	tolerance.R tolerance.cca.R	tolerance.Rd	-
+treedist	treedist	treedist.R	treedive.Rd	-
+treedive	treedive	treedive.R	treedive.Rd	-
+treeheight	treeheight	treeheight.R	treedive.Rd	-
+tsallis	tsallis	tsallis.R	tsallis.Rd	-
+tsallisaccum	tsallisaccum	tsallisaccum.R	tsallis.Rd	-
+varpart	varpart	varpart.R	varpart.Rd	-
+vectorfit	-	vectorfit.R	envfit.Rd	do_wcentre
+vegandocs	-	vegandocs.R	vegan-defunct.Rd	-
+vegdist	vegdist	vegdist.R	vegdist.Rd	do_vegdist
+vegemite	-	vegemite.R	vegemite.Rd	-
+veiledspec	-	veiledspec.R	fisherfit.Rd	-
+vif.cca	-	vif.cca.R	goodness.cca.Rd	-
+wascores	wascores	wascores.R	wascores.Rd	-
+wcmdscale	-	wcmdscale.R	wcmdscale.Rd	do_wcentre
+wisconsin	wisconsin	wisconsin.R	decostand.Rd	-

@@ -22,7 +22,7 @@ plugins:
       handlers:
         python:
           options:
-            docstring_style: google
+            docstring_style: numpy
             show_root_heading: true
             show_source: true
           paths: [src]
@@ -36,5 +36,11 @@ nav:
       - Vegdist: api/vegdist.md
       - Transform: api/transform.md
       - Cluster: api/cluster.md
+      - Constrained models: api/constrained.md
+      - MDS: api/mds.md
+      - Fitting: api/fitting.md
+      - Decorana: api/decorana.md
+      - Nestedness: api/nestedness.md
+      - Trees: api/trees.md
       - Stats: api/stats.md
       - Datasets: api/datasets.md

@@ -4,19 +4,19 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mapu"
-version = "0.1.0"
+version = "0.2.0"
 description = "A native Python port of the R vegan package for community ecology."
 readme = "README.md"
 requires-python = ">=3.9"
 authors = [
-    { name = "Pedro Pablo Silva", email = "pedro@example.com" }
+    { name = "Pedro Pablo Silva" }
 ]
-license = { text = "MIT" }
+license = { text = "GPL-2.0-only" }
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
+    "License :: OSI Approved :: GNU General Public License v2 (GPLv2)",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
@@ -41,6 +41,7 @@ Repository = "https://github.com/pedropablosilvaa/mapu.git"
 Issues = "https://github.com/pedropablosilvaa/mapu/issues"
 
 [project.optional-dependencies]
+fast = ["numba>=0.60"]
 dev = [
     "pytest>=7.0.0",
     "ruff>=0.1.0",

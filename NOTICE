@@ -1,0 +1,14 @@
+mapu - community ecology in Python
+Copyright (C) 2026 Pedro Pablo Silva
+
+This program is free software; you can redistribute it and/or modify it under
+the terms of version 2 of the GNU General Public License as published by the
+Free Software Foundation. See the LICENSE file.
+
+mapu is a derivative of the R package vegan (GPL-2), by Jari Oksanen, Gavin L.
+Simpson, F. Guillaume Blanchet, Roeland Kindt, Pierre Legendre, Peter R.
+Minchin, R.B. O'Hara, Peter Solymos, M. Henry H. Stevens, Eduard Szoecs, Helene
+Wagner and the other authors listed in its DESCRIPTION file:
+https://github.com/vegandevs/vegan
+
+The dune and dune.env data sets are distributed with vegan.

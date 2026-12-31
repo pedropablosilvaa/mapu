@@ -4,6 +4,17 @@ from typing import Union
 from scipy.spatial.distance import squareform
 from scipy.sparse.csgraph import minimum_spanning_tree
 
+from mapu.vegdist import _shortest_paths
+from mapu._result import Result
+
+
+def _tree_edges(d: np.ndarray) -> tuple:
+    """Rows, columns and lengths of the minimum spanning tree of square ``d``."""
+    # SciPy reads zero dissimilarities (identical sites) as missing edges.
+    # Adding a constant to every edge avoids that and keeps the same tree.
+    rows, cols = minimum_spanning_tree(d + 1.0).nonzero()
+    return rows, cols, d[rows, cols]
+
 
 def spantree(d: Union[np.ndarray, pd.DataFrame]) -> dict:
     """
@@ -29,18 +40,13 @@ def spantree(d: Union[np.ndarray, pd.DataFrame]) -> dict:
     else:
         d_sq = d
 
-    # minimum_spanning_tree requires a square matrix
-    mst_sparse = minimum_spanning_tree(d_sq)
-
-    # Extract the edges and distances
-    rows, cols = mst_sparse.nonzero()
-    dists = mst_sparse.data
+    rows, cols, dists = _tree_edges(d_sq)
 
     edges = list(zip(rows, cols))
 
     # In vegan, it sorts by the first node
     # Let's just return the edges and dists
-    return {"edges": edges, "dists": dists, "sum": np.sum(dists)}
+    return Result({"edges": edges, "dists": dists, "sum": np.sum(dists)})
 
 
 from sklearn.cluster import KMeans
@@ -52,6 +58,7 @@ def cascadeKM(
     inf_k: int = 2,
     sup_k: int = 10,
     n_init: int = 10,
+    rng: Union[np.random.Generator, int, None] = None,
 ) -> dict:
     """
     Cascade of K-means partitioning.
@@ -69,6 +76,8 @@ def cascadeKM(
         Maximum number of clusters.
     n_init : int
         Number of random starts for KMeans.
+    rng : numpy.random.Generator or int, optional
+        Random generator or seed.
 
     Returns
     -------
@@ -87,8 +96,11 @@ def cascadeKM(
 
     k_range = list(range(inf_k, sup_k + 1))
 
+    rng = np.random.default_rng(rng)
     for k in k_range:
-        kmeans = KMeans(n_clusters=k, n_init=n_init, random_state=None).fit(x_arr)
+        kmeans = KMeans(
+            n_clusters=k, n_init=n_init, random_state=int(rng.integers(2**32))
+        ).fit(x_arr)
         labels = kmeans.labels_
         partitions[str(k)] = labels + 1  # 1-indexed to match R
 
@@ -106,39 +118,40 @@ def cascadeKM(
 
     df_results = pd.DataFrame({"K": k_range, "CH_score": ch_scores}).set_index("K")
 
-    return {"partitions": df_partitions, "results": df_results}
+    return Result({"partitions": df_partitions, "results": df_results})
 
 
 def cophenetic(tree_or_dist: Union[dict, np.ndarray, pd.DataFrame]) -> np.ndarray:
     """
-    Computes cophenetic structural distances.
+    Distances between sites along their minimum spanning tree.
 
-    Mimics `vegan::cophenetic.spantree`. Because mathematical properties perfectly map
-    Minimum Spanning Trees logically, single linkage clusters seamlessly reconstruct
-    minimax hierarchical array boundaries flawlessly inherently.
+    Mimics `vegan::cophenetic.spantree`.
 
     Parameters
     ----------
-    tree_or_dist : dict or array-like
-        If `spantree` dictionary evaluates successfully, uses internal mapping edges,
-        otherwise assumes initial structural matrix. Uses Single linkage natively.
-    """
-    from scipy.sparse.csgraph import minimum_spanning_tree, shortest_path
-    from scipy.spatial.distance import squareform
+    tree_or_dist : array-like
+        Dissimilarities, condensed or square, from which the tree is computed. The
+        result of :func:`spantree` is not accepted.
 
+    Returns
+    -------
+    np.ndarray
+        Condensed path lengths.
+    """
     if isinstance(tree_or_dist, dict) and "edges" in tree_or_dist:
         raise ValueError(
-            "Cophenetic distance requires distance matrix inherently natively!"
+            "cophenetic needs the dissimilarities, not the result of spantree"
         )
 
     d_sq = np.asarray(tree_or_dist, dtype=float)
     if d_sq.ndim == 1:
         d_sq = squareform(d_sq)
 
-    mst_sparse = minimum_spanning_tree(d_sq)
-    # The cophenetic distance for an MST in vegan is the path length
-    # Shortest path on the MST calculates this exactly!
-    dist_matrix = shortest_path(mst_sparse, directed=False)
+    # In vegan the cophenetic distance of a tree is the path length along it
+    rows, cols, _ = _tree_edges(d_sq)
+    in_tree = np.zeros(d_sq.shape, dtype=bool)
+    in_tree[rows, cols] = in_tree[cols, rows] = True
+    dist_matrix = _shortest_paths(d_sq, in_tree)
 
     d_condensed = squareform(dist_matrix, checks=False)
     return d_condensed

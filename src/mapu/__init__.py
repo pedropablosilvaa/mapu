@@ -2,7 +2,7 @@
 mapu: A native Python port of the R vegan package for community ecology.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 from .diversity import (
     diversity,
@@ -26,23 +26,39 @@ from .diversity import (
     tsallisaccum,
     poolaccum,
     radfit,
+    rarecurve,
+    fisherfit,
+    prestonfit,
 )
-from .vegdist import vegdist, designdist, stepacross
+from .vegdist import betadiver, vegdist, designdist, stepacross
 from .ordination import (
     cmdscale,
-    metaMDS,
     rda,
     cca,
-    procrustes,
-    envfit,
     wascores,
     isomap,
     capscale,
-    anova_rda,
+    dbrda,
     pca,
+    scores,
     tolerance,
     varpart,
     prc,
+)
+from .mds import MDSrotate, metaMDS, monoMDS, stressplot
+from .fitting import envfit, ordisurf, procrustes, protest
+from ._design import model_terms
+from .constrained import (
+    adonis2,
+    anova_cca,
+    anova_rda,
+    eigenvals,
+    RsquareAdj,
+    vif_cca,
+    inertcomp,
+    goodness,
+    ordistep,
+    ordiR2step,
 )
 from .transform import (
     decostand,
@@ -55,10 +71,12 @@ from .transform import (
 from .stats import (
     anosim,
     mantel,
+    mantel_partial,
     adonis,
     mrpp,
     simper,
     betadisper,
+    permutest_betadisper,
     meandist,
     bioenv,
     permatfull,
@@ -69,6 +87,18 @@ from .stats import (
     dispindmorisita,
     nestednodf,
 )
+from .decorana import decorana, downweight
+from .nestedness import (
+    hiersimu,
+    nestedbetajac,
+    nestedbetasor,
+    nestedchecker,
+    nesteddisc,
+    nestedn0,
+    nestedtemp,
+    raupcrick,
+)
+from .trees import taxa2dist, treedist, treedive, treeheight
 from .cluster import spantree, cascadeKM, cophenetic
 from .datasets import load_dune, load_dune_env
 from .viz import (
@@ -107,6 +137,11 @@ __all__ = [
     "stepacross",
     "cmdscale",
     "metaMDS",
+    "monoMDS",
+    "MDSrotate",
+    "stressplot",
+    "protest",
+    "ordisurf",
     "rda",
     "cca",
     "procrustes",
@@ -115,7 +150,19 @@ __all__ = [
     "isomap",
     "capscale",
     "anova_rda",
+    "anova_cca",
+    "adonis2",
+    "dbrda",
+    "eigenvals",
+    "RsquareAdj",
+    "vif_cca",
+    "inertcomp",
+    "goodness",
+    "ordistep",
+    "ordiR2step",
+    "model_terms",
     "pca",
+    "scores",
     "tolerance",
     "varpart",
     "prc",
@@ -151,4 +198,24 @@ __all__ = [
     "ordispider",
     "plot_specaccum",
     "plot_rad",
+    "rarecurve",
+    "fisherfit",
+    "prestonfit",
+    "betadiver",
+    "mantel_partial",
+    "permutest_betadisper",
+    "decorana",
+    "downweight",
+    "hiersimu",
+    "nestedbetajac",
+    "nestedbetasor",
+    "nestedchecker",
+    "nesteddisc",
+    "nestedn0",
+    "nestedtemp",
+    "raupcrick",
+    "taxa2dist",
+    "treedist",
+    "treedive",
+    "treeheight",
 ]
