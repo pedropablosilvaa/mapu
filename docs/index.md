@@ -46,7 +46,8 @@ The library currently supports a wide array of functions mirroring R `vegan`:
 - **Built-in Datasets**: `load_dune()`, `load_dune_env()`.
 - **Diversity Analysis**: `diversity` (Shannon, Simpson, Inverse Simpson), `specnumber`, `fisher_alpha`, `renyi`, `tsallis`, rarefaction functions (`rarefy`, `rrarefy`, `drarefy`), and species accumulation curves (`specaccum`, `poolaccum`).
 - **Distance Matrices**: `vegdist` (Bray-Curtis, Jaccard, Euclidean, Manhattan, Gower, etc.), `designdist`, `stepacross`.
-- **Ordination**: Unconstrained (PCoA/`cmdscale`, PCA, NMDS/`metaMDS`, `isomap`) and Constrained (`rda`, `cca`, `capscale`).
+- **Ordination**: Unconstrained (PCoA/`cmdscale`, PCA, NMDS/`metaMDS`, `isomap`) and Constrained or partial (`rda`, `cca`, `capscale`), with `scores` and `varpart`.
+- **Null Models**: `oecosimu`, `permatfull`, `permatswap`.
 - **Data Transformation**: `decostand`, `wisconsin`.
 - **Statistical Tests**: `adonis` (PERMANOVA), `anosim`, `mantel`, `mrpp`, `simper`, `betadisper`.
 - **Clustering**: `spantree`, `cascadeKM`, `cophenetic`.

@@ -1,3 +1,5 @@
+import warnings
+
 import numpy as np
 import pandas as pd
 from typing import Union
@@ -110,7 +112,10 @@ def specnumber(x: Union[np.ndarray, pd.DataFrame], margin: int = 1) -> np.ndarra
 
 
 def specaccum(
-    x: Union[np.ndarray, pd.DataFrame], method: str = "random", permutations: int = 100
+    x: Union[np.ndarray, pd.DataFrame],
+    method: str = "random",
+    permutations: int = 100,
+    rng: Union[np.random.Generator, int, None] = None,
 ) -> dict:
     """
     Species Accumulation Curves.
@@ -125,6 +130,8 @@ def specaccum(
         Currently only "random" method is implemented.
     permutations : int
         Number of random permutations for the "random" method.
+    rng : numpy.random.Generator or int, optional
+        Random generator or seed.
 
     Returns
     -------
@@ -141,9 +148,10 @@ def specaccum(
 
     accum_matrix = np.zeros((permutations, n_sites))
 
+    rng = np.random.default_rng(rng)
     for p in range(permutations):
         # random ordering of sites
-        perm = np.random.permutation(n_sites)
+        perm = rng.permutation(n_sites)
         shuffled_x = x_arr[perm]
 
         # Binary occurrence
@@ -171,113 +179,86 @@ from scipy.special import gammaln
 
 def rarefy(x: Union[np.ndarray, pd.DataFrame], sample: int) -> np.ndarray:
     """
-    Rarefied species richness.
+    Expected species richness in random subsamples of each site.
 
-    Mimics `vegan::rarefy`.
-    Calculates expected species richness in random subsamples of size `sample`.
+    Mimics `vegan::rarefy` (Hurlbert 1971).
 
     Parameters
     ----------
     x : array-like
-        Community data matrix.
+        Community counts (sites x species).
     sample : int
-        Subsample size.
+        Number of individuals in the subsample.
 
     Returns
     -------
     np.ndarray
-        Array of expected species richness for each site.
+        Expected richness of each site. Sites with fewer individuals than
+        ``sample`` give their observed richness, with a warning.
     """
     x_arr = np.asarray(x, dtype=float)
-
-    # Rarefaction runs independently on each row (site)
-    n_sites, n_species = x_arr.shape
-    expected_richness = np.zeros(n_sites)
-
-    for i in range(n_sites):
-        # abundances > 0
-        site_abundances = x_arr[i]
-        ni = site_abundances[site_abundances > 0]
-        N = np.sum(ni)
-
-        if N < sample:
-            # Cannot rarefy if total observations in site < subsample depth
-            # Vegan returns NA, we return NaN
-            expected_richness[i] = np.nan
-        else:
-            # E[S] = sum_j {1 - [choose(N - n_j, sample) / choose(N, sample)]}
-            # Instead of factorials, use log-gamma
-            # lchoose(n, k) = gammaln(n+1) - gammaln(k+1) - gammaln(n-k+1)
-            # log_prob_missing = lchoose(N - n_j, sample) - lchoose(N, sample)
-
-            ldenom = gammaln(N + 1) - gammaln(sample + 1) - gammaln(N - sample + 1)
-            prob_missing = np.zeros(len(ni))
-
-            for j, nj in enumerate(ni):
-                if N - nj < sample:
-                    prob_missing[j] = 0.0
-                else:
-                    lnum = (
-                        gammaln(N - nj + 1)
-                        - gammaln(sample + 1)
-                        - gammaln(N - nj - sample + 1)
-                    )
-                    prob_missing[j] = np.exp(lnum - ldenom)
-
-            expected_richness[i] = np.sum(1.0 - prob_missing)
-
-    return expected_richness
+    if np.any(x_arr.sum(axis=1) < sample):
+        warnings.warn(
+            f"some sites have fewer than {sample} individuals; their observed"
+            " richness is returned",
+            stacklevel=2,
+        )
+    return _inclusion_probability(x_arr, sample).sum(axis=1)
 
 
 def renyi(
     x: Union[np.ndarray, pd.DataFrame],
-    scales: Union[list, np.ndarray] = [0, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64, np.inf],
+    scales: Union[list, np.ndarray] = (0, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64, np.inf),
+    hill: bool = False,
 ) -> pd.DataFrame:
     """
-    Rényi Diversity Entropy Profiles.
+    Renyi diversities, or Hill numbers.
 
     Mimics `vegan::renyi`.
 
     Parameters
     ----------
     x : array-like
-        Community data matrix.
-    scales : list or array
-        Scale parameters (a). Default encompasses the standard vegan scale array.
+        Community data matrix (sites x species).
+    scales : sequence of float
+        Orders. 0 gives log richness, 1 Shannon, 2 log inverse Simpson and
+        infinity the Berger-Parker index.
+    hill : bool, default False
+        Return Hill numbers, the exponentials of the diversities.
 
     Returns
     -------
     pd.DataFrame
-        DataFrame where rows are sites and columns are scale parameters.
+        Sites x scales. Empty sites have 0 diversity.
     """
     x_arr = np.asarray(x, dtype=float)
-    n_sites, _ = x_arr.shape
+    scales = np.atleast_1d(np.asarray(scales, dtype=float))
+    totals = x_arr.sum(axis=1, keepdims=True)
+    p = np.divide(x_arr, totals, out=np.zeros_like(x_arr), where=totals > 0)
+    present = p > 0
+    log_p = np.log(p, out=np.full_like(p, -np.inf), where=present)
 
-    scales = np.asarray(scales, dtype=float)
-
-    result = np.zeros((n_sites, len(scales)))
-
-    for i in range(n_sites):
-        p = x_arr[i]
-        p = p[p > 0]
-        if len(p) == 0:
-            result[i, :] = 0.0
-            continue
-
-        p = p / np.sum(p)
-
-        for j, a in enumerate(scales):
-            if a == 0:
-                result[i, j] = np.log(len(p))
-            elif a == 1:
-                result[i, j] = -np.sum(p * np.log(p))
-            elif np.isinf(a):
-                result[i, j] = -np.log(np.max(p))
-            else:
-                result[i, j] = (1.0 / (1.0 - a)) * np.log(np.sum(p**a))
-
-    cols = [str(a) if not np.isinf(a) else "Inf" for a in scales]
-    return pd.DataFrame(result, columns=cols)
+    out = np.zeros((len(x_arr), len(scales)))
+    occupied = present.any(axis=1)
+    logs, shares = log_p[occupied], p[occupied]
+    largest = logs.max(axis=1, keepdims=True, initial=-np.inf)
+    for j, a in enumerate(scales):
+        if a == 0:
+            value = np.log(np.sum(shares > 0, axis=1))
+        elif a == 1:
+            value = -np.sum(shares * np.where(shares > 0, logs, 0), axis=1)
+        elif np.isinf(a):
+            value = -largest[:, 0]
+        else:
+            # Relative to the largest share, so that high orders do not vanish
+            relative = np.exp(a * (logs - largest)).sum(axis=1)
+            value = (a * largest[:, 0] + np.log(relative)) / (1 - a)
+        out[occupied, j] = value
+    if hill:
+        out = np.exp(out)
+    columns = ["Inf" if np.isinf(a) else str(a) for a in scales]
+    index = x.index if isinstance(x, pd.DataFrame) else None
+    return pd.DataFrame(out, index=index, columns=columns)
 
 
 from scipy.optimize import brentq
@@ -514,58 +495,54 @@ def rad_null(x: Union[np.ndarray, pd.DataFrame]) -> Union[np.ndarray, pd.DataFra
 
 def rad_preempt(x: Union[np.ndarray, pd.DataFrame]) -> Union[np.ndarray, pd.DataFrame]:
     """
-    Fits Niche Preemption (Geometric) rank-abundance distributions.
+    Fit the niche preemption (geometric) rank-abundance model.
 
-    Evaluates expected abundance array parameterized by least-squares bounded
-    alpha scaling coefficients.
+    Mimics `vegan::rad.preempt` with its default Poisson error: the abundance
+    at rank r is ``J * alpha * (1 - alpha)**(r - 1)``, where J is the site
+    total and alpha is estimated by maximum likelihood.
 
     Parameters
     ----------
     x : array-like
-        Community data matrix.
+        Community data matrix, or the counts of one site.
 
     Returns
     -------
     array-like
-        Expected geometric abundance array structured by decreasing rank.
+        Fitted abundances by decreasing rank, one row per site, padded with
+        zeros beyond the number of species of the site.
     """
-    from scipy.optimize import curve_fit
-
     x_arr = np.atleast_2d(np.asarray(x, dtype=float))
     out = np.zeros_like(x_arr)
 
-    for i in range(x_arr.shape[0]):
-        row = x_arr[i]
-        b = row > 0
-        S = np.sum(b)
-        N = np.sum(row)
+    for i, row in enumerate(x_arr):
+        abundances = np.sort(row[row > 0])[::-1]
+        S = len(abundances)
+        if S == 0:
+            continue
+        if S == 1:
+            out[i, 0] = abundances[0]
+            continue
+        steps = np.arange(S)
+        J = abundances.sum()
+        weighted_steps = np.sum(abundances * steps)
 
-        if S > 0:
-            # Sort abundances natively
-            abundances = np.sort(row[b])[::-1]
-            ranks = np.arange(1, S + 1)
+        def neg_loglik(logit):
+            # log(alpha) and log(1 - alpha), stable for any logit
+            log_a, log_b = -np.logaddexp(0, -logit), -np.logaddexp(0, logit)
+            fitted_total = -J * np.expm1(S * log_b)
+            return fitted_total - J * log_a - weighted_steps * log_b
 
-            # Parametric bounds
-            # expected y = N * alpha * (1-alpha)^(r-1)
-            def model_func(r, alpha):
-                return N * alpha * ((1.0 - alpha) ** (r - 1))
-
-            try:
-                popt, _ = curve_fit(
-                    model_func, ranks, abundances, p0=[0.1], bounds=(1e-6, 0.9999)
-                )
-                alpha = popt[0]
-            except:
-                alpha = 0.1
-
-            expectations = model_func(ranks, alpha)
-            out[i, :S] = expectations
+        logit = minimize_scalar(
+            neg_loglik, bounds=(-30, 30), method="bounded", options={"xatol": 1e-9}
+        ).x
+        alpha = 1 / (1 + np.exp(-logit))
+        out[i, :S] = J * alpha * (1 - alpha) ** steps
 
     if isinstance(x, pd.DataFrame):
         return pd.DataFrame(
             out, index=x.index, columns=[f"Rank_{j+1}" for j in range(x.shape[1])]
         )
-
     return out
 
 
@@ -630,158 +607,187 @@ def multipart(
     group: Union[np.ndarray, list, pd.Series] = None,
 ) -> dict:
     """
-    Multiplicative Diversity Partitioning.
+    Multiplicative diversity partitioning.
 
-    Mimics `vegan::multipart`. Evaluates Whittaker Beta Diversity multiplicatively
-    (Gamma / Alpha) natively executing bounds linearly mapping fractional distributions dynamically.
+    Mimics `vegan::multipart` for one grouping level. Diversities are Hill
+    numbers (effective numbers of species), so beta is the effective number of
+    distinct groups.
 
     Parameters
     ----------
     x : array-like
         Community data matrix.
-    index : str
-        Diversity method ("shannon", "simpson").
+    index : str, default "shannon"
+        "shannon" (vegan's ``scales = 1``), or "simpson" / "invsimpson"
+        (vegan's ``scales = 2``).
     group : array-like
-        Categorical groups defining strict pooling classes.
+        Group of each site; sites are pooled within groups.
 
     Returns
     -------
     dict
-        "alpha": Mean variance within class pools.
-        "beta": Fractional Whittaker multiplicative constraints.
-        "gamma": Overall dataset boundary representations.
+        "alpha": mean diversity of the groups; "beta": gamma / alpha;
+        "gamma": diversity of the pooled data. Empty if ``group`` is None.
     """
-    x_arr = np.asarray(x, dtype=float)
     if group is None:
         return {}
-
+    if index not in ("shannon", "simpson", "invsimpson"):
+        raise ValueError(
+            f"index must be 'shannon', 'simpson' or 'invsimpson', got {index!r}"
+        )
+    x_arr = np.asarray(x, dtype=float)
     g_arr = np.asarray(group)
-    unique_groups = np.unique(g_arr)
 
-    pooled_gamma = np.sum(x_arr, axis=0)
-    gamma_val = np.asarray(diversity(pooled_gamma.reshape(1, -1), index=index)).item()
+    def hill(pooled):
+        if index == "shannon":
+            return np.exp(diversity(pooled, index="shannon"))
+        return diversity(pooled, index="invsimpson")
 
-    group_alphas = []
-
-    for g in unique_groups:
-        idx = g_arr == g
-        pooled_alpha = np.sum(x_arr[idx, :], axis=0).reshape(1, -1)
-        a_val = np.asarray(diversity(pooled_alpha, index=index)).item()
-        group_alphas.append(a_val)
-
-    mean_alpha = np.mean(group_alphas)
-
-    with np.errstate(divide="ignore", invalid="ignore"):
-        beta = gamma_val / mean_alpha if mean_alpha > 0 else 0.0
-
-    return {"alpha": mean_alpha, "beta": beta, "gamma": gamma_val}
+    pooled = np.array([x_arr[g_arr == g].sum(axis=0) for g in np.unique(g_arr)])
+    alpha = float(np.mean(hill(pooled)))
+    gamma = float(hill(x_arr.sum(axis=0, keepdims=True))[0])
+    return {"alpha": alpha, "beta": gamma / alpha, "gamma": gamma}
 
 
-from scipy.optimize import least_squares
+from scipy.optimize import minimize_scalar
 
 
-def rad_zipf(x: np.ndarray) -> np.ndarray:
+def rad_zipf(x: Union[np.ndarray, pd.DataFrame]) -> np.ndarray:
     """
-    Zipf-Mandelbrot null model estimation for rank-abundance curves.
+    Fit the Zipf rank-abundance model.
 
-    Matches scaling configuration native to `vegan::radfit` distributions mapping
-    least squares constraints solving parameters matching theoretical decay algorithms algebraically.
+    Mimics `vegan::rad.zipf` with its default Poisson error: the abundance at
+    rank r is ``J * p1 * r**gamma``, fitted as a log-linear model.
 
-    Returns rank bounds dynamically matching the occurrences limits explicitly.
+    Parameters
+    ----------
+    x : array-like
+        Counts of one site. A matrix is pooled over sites.
+
+    Returns
+    -------
+    np.ndarray
+        Fitted abundances by decreasing rank, one per species present.
+
+    Raises
+    ------
+    RuntimeError
+        If the iterative fit does not converge.
     """
     x_arr = np.asarray(x, dtype=float)
     if x_arr.ndim > 1:
         x_arr = np.sum(x_arr, axis=0)
+    y = np.sort(x_arr[x_arr > 0])[::-1]
+    if len(y) < 3:
+        return y  # two parameters fit up to two ranks exactly
 
-    abundances = np.sort(x_arr)[::-1]
-    abundances = abundances[abundances > 0]
-    ranks = np.arange(1, len(abundances) + 1)
-
-    def model(theta, r):
-        return theta[0] * (r + theta[1]) ** theta[2]
-
-    def residuals(theta, r, y):
-        return model(theta, r) - y
-
-    theta0 = [np.max(abundances), 0.5, -1.0]
-    bounds = ([0.0, -0.999, -15.0], [np.inf, np.inf, 15.0])
-
-    try:
-        out = least_squares(residuals, theta0, args=(ranks, abundances), bounds=bounds)
-        return model(out.x, ranks)
-    except:
-        return np.zeros_like(ranks)
+    design = np.column_stack([np.ones(len(y)), np.log(np.arange(1, len(y) + 1))])
+    mu = y.copy()
+    # Iteratively reweighted least squares for a Poisson log-linear model
+    for _ in range(100):
+        root = np.sqrt(mu)
+        response = np.log(mu) + (y - mu) / mu
+        coef = np.linalg.lstsq(design * root[:, None], response * root, rcond=None)[0]
+        new = np.exp(design @ coef)
+        if np.allclose(new, mu, rtol=1e-10, atol=0):
+            return new
+        mu = new
+    raise RuntimeError("rad_zipf did not converge")
 
 
 def tsallis(
-    x: Union[np.ndarray, pd.DataFrame], scales: Union[float, list] = 1.0
-) -> Union[np.ndarray, pd.DataFrame]:
+    x: Union[np.ndarray, pd.DataFrame],
+    scales: Union[float, list] = 1.0,
+    norm: bool = False,
+) -> Union[np.ndarray, pd.Series, pd.DataFrame]:
     """
-    Tsallis Generalized Entropy.
+    Tsallis entropy.
 
-    Mimics `vegan::tsallis` generalizing bounds utilizing non-linear variance
-    scaling factors identically mapping parametric limits.
+    Mimics `vegan::tsallis`.
+
+    Parameters
+    ----------
+    x : array-like
+        Community data matrix (sites x species).
+    scales : float or list of float, default 1.0
+        Order q. 0 gives richness minus one, 1 Shannon and 2 Simpson.
+    norm : bool, default False
+        Divide by the maximum for the number of species of the site.
+
+    Returns
+    -------
+    array-like
+        One value per site for a single scale, otherwise sites x scales.
     """
     x_arr = np.asarray(x, dtype=float)
     is_df = isinstance(x, pd.DataFrame)
 
     totals = np.sum(x_arr, axis=1, keepdims=True)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        p = np.where(totals > 0, x_arr / totals, 0)
+    p = np.divide(x_arr, totals, out=np.zeros_like(x_arr), where=totals > 0)
+    present = p > 0
+    log_p = np.log(p, out=np.zeros_like(p), where=present)
+    richness = present.sum(axis=1)
 
-    if isinstance(scales, (int, float)):
-        scales_list = [scales]
-    else:
-        scales_list = scales
-
+    scales_list = [scales] if np.isscalar(scales) else list(scales)
     out = np.zeros((x_arr.shape[0], len(scales_list)))
 
-    for k, scale in enumerate(scales_list):
-        if scale == 1.0:
-            p_log = np.where(p > 0, p * np.log(p), 0)
-            out[:, k] = -np.sum(p_log, axis=1)
-        else:
-            p_q = p**scale
-            out[:, k] = (1.0 - np.sum(p_q, axis=1)) / (scale - 1.0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        for k, q in enumerate(scales_list):
+            if q == 1:
+                out[:, k] = -np.sum(p * log_p, axis=1)
+                maximum = np.log(richness)
+            else:
+                # Absent species must not count: 0 ** 0 is 1.
+                powers = np.where(present, np.exp(q * log_p), 0.0)
+                out[:, k] = (1.0 - np.sum(powers, axis=1)) / (q - 1.0)
+                maximum = (richness ** (1.0 - q) - 1.0) / (1.0 - q)
+            if norm:
+                out[:, k] /= maximum
 
     if out.shape[1] == 1:
-        out = out[:, 0]
-        if is_df:
-            return pd.Series(out, index=x.index)
-        return out
-
+        return pd.Series(out[:, 0], index=x.index) if is_df else out[:, 0]
     if is_df:
         return pd.DataFrame(out, index=x.index, columns=[str(s) for s in scales_list])
     return out
 
 
 def rrarefy(
-    x: Union[np.ndarray, pd.DataFrame], sample: int
+    x: Union[np.ndarray, pd.DataFrame],
+    sample: Union[int, np.ndarray],
+    rng: Union[np.random.Generator, int, None] = None,
 ) -> Union[np.ndarray, pd.DataFrame]:
     """
-    Randomized rarefaction downsampling.
+    Draw a random subsample of individuals from each site.
 
-    Mimics `vegan::rrarefy`. Explicitly samples occurrences isolating populations
-    authentically explicitly executing sampling without replacement mappings dynamically.
+    Mimics `vegan::rrarefy`: sampling is without replacement.
+
+    Parameters
+    ----------
+    x : array-like
+        Community counts (sites x species).
+    sample : int or array-like
+        Number of individuals to draw, the same or one number for each site.
+        Sites with fewer individuals are returned unchanged.
+    rng : numpy.random.Generator or int, optional
+        Random generator or seed.
+
+    Returns
+    -------
+    array-like
+        Counts, same type and labels as ``x``.
     """
-    x_arr = np.asarray(x, dtype=int)
-    is_df = isinstance(x, pd.DataFrame)
-
-    out = np.zeros_like(x_arr)
-    n, p = x_arr.shape
-
-    for i in range(n):
-        row = x_arr[i]
-        total = np.sum(row)
-        if total <= sample:
-            out[i] = row
-        else:
-            population = np.repeat(np.arange(p), row)
-            sampled = np.random.choice(population, size=sample, replace=False)
-            counts = np.bincount(sampled, minlength=p)
-            out[i] = counts
-
-    if is_df:
+    x_arr = np.asarray(x, dtype=float)
+    if not np.all((x_arr >= 0) & (x_arr == np.floor(x_arr))):
+        raise ValueError("rrarefy needs non-negative integer counts")
+    counts = x_arr.astype(np.int64)
+    size = np.broadcast_to(np.asarray(sample), len(counts))
+    if np.any(size < 0):
+        raise ValueError("sample must not be negative")
+    rng = np.random.default_rng(rng)
+    out = counts.copy()
+    for i in np.flatnonzero(counts.sum(axis=1) > size):
+        out[i] = rng.multivariate_hypergeometric(counts[i], size[i])
+    if isinstance(x, pd.DataFrame):
         return pd.DataFrame(out, index=x.index, columns=x.columns)
     return out
 
@@ -806,10 +812,8 @@ def estimateR(x: Union[np.ndarray, pd.DataFrame]) -> pd.DataFrame:
         f1 = np.sum(row == 1)
         f2 = np.sum(row == 2)
 
-        if f2 > 0:
-            S_chao1 = S_obs + (f1**2) / (2.0 * f2)
-        else:
-            S_chao1 = S_obs + (f1 * (f1 - 1)) / 2.0
+        # Bias-corrected Chao1, as in vegan
+        S_chao1 = S_obs + f1 * (f1 - 1) / (2.0 * (f2 + 1))
 
         abund_thresh = 10
         abund_mask = row > abund_thresh
@@ -849,194 +853,213 @@ def _lchoose(n, k):
     return gammaln(n + 1) - gammaln(k + 1) - gammaln(n - k + 1)
 
 
+def _inclusion_probability(x: np.ndarray, sample: int) -> np.ndarray:
+    if sample < 0:
+        raise ValueError(f"sample must not be negative, got {sample}")
+    total = x.sum(axis=1, keepdims=True)
+    others = total - x
+    # Absence is possible only if the other species can fill the subsample
+    possible = others >= sample
+    with np.errstate(invalid="ignore"):
+        log_absent = _lchoose(others, sample) - _lchoose(total, sample)
+    absent = np.exp(log_absent, out=np.zeros_like(x), where=possible)
+    return np.where(x > 0, 1 - absent, 0.0)
+
+
 def drarefy(
     x: Union[np.ndarray, pd.DataFrame], sample: int
 ) -> Union[np.ndarray, pd.DataFrame]:
     """
-    Rarefaction Probabilities.
+    Probability that each species occurs in a random subsample of its site.
 
-    Mimics `vegan::drarefy`. Mathematically evaluates strict hypergeometric combination limits
-    identifying precisely identical probability bounding structures mapped mathematically across random draws.
+    Mimics `vegan::drarefy`.
+
+    Parameters
+    ----------
+    x : array-like
+        Community counts (sites x species).
+    sample : int
+        Number of individuals in the subsample.
+
+    Returns
+    -------
+    array-like
+        Probabilities, same type and labels as ``x``.
     """
-    x_arr = np.asarray(x, dtype=float)
-    is_df = isinstance(x, pd.DataFrame)
-
-    N = np.sum(x_arr, axis=1, keepdims=True)
-    out = np.zeros_like(x_arr)
-
-    with np.errstate(invalid="ignore", divide="ignore"):
-        lchoose_N_sample = _lchoose(N, sample)
-        lchoose_Nx_sample = _lchoose(N - x_arr, sample)
-
-        valid_mask = (N - x_arr) >= sample
-
-        prob_not_drawn = np.where(
-            valid_mask, np.exp(lchoose_Nx_sample - lchoose_N_sample), 0.0
-        )
-        out = 1.0 - prob_not_drawn
-        out = np.clip(out, 0.0, 1.0)
-
-    if is_df:
+    out = _inclusion_probability(np.asarray(x, dtype=float), sample)
+    if isinstance(x, pd.DataFrame):
         return pd.DataFrame(out, index=x.index, columns=x.columns)
     return out
+
+
+def _accumulate(x, permutations, rng, statistic, columns) -> dict:
+    """Average a statistic of pooled sites over random orders of the sites."""
+    x_arr = np.asarray(x, dtype=float)
+    rng = np.random.default_rng(rng)
+    results = np.stack(
+        [statistic(x_arr[rng.permutation(len(x_arr))]) for _ in range(permutations)]
+    )
+    sites = np.arange(1, len(x_arr) + 1)
+    mean = pd.DataFrame(results.mean(axis=0), index=sites, columns=columns)
+    return {"sites": sites, "mean": mean, "results": results}
 
 
 def renyiaccum(
     x: Union[np.ndarray, pd.DataFrame],
     permutations: int = 100,
-    scales: Union[float, list] = [0, 1, 2, 4, 8, np.inf],
+    scales: Union[float, list] = (0, 1, 2, 4, 8, np.inf),
+    rng: Union[np.random.Generator, int, None] = None,
 ) -> dict:
     """
-    Renyi Entropy Accumulation Model.
+    Accumulation of Renyi diversity as sites are pooled in random order.
 
-    Mimics `vegan::renyiaccum`. Dynamically pools spatial site components testing
-    identical random scaling limit permutations recursively evaluating Renyi limits structurally natively!
+    Mimics `vegan::renyiaccum`.
+
+    Parameters
+    ----------
+    x : array-like
+        Community data matrix (sites x species).
+    permutations : int, default 100
+        Number of random orders.
+    scales : float or sequence of float
+        Orders of diversity, see :func:`renyi`.
+    rng : numpy.random.Generator or int, optional
+        Random generator or seed.
+
+    Returns
+    -------
+    dict
+        "sites": number of pooled sites; "mean": DataFrame of mean diversities
+        (sites x scales); "results": array (permutations x sites x scales).
     """
-    x_arr = np.asarray(x, dtype=float)
-    n_sites, n_species = x_arr.shape
+    scales = [scales] if np.isscalar(scales) else list(scales)
 
-    if isinstance(scales, (int, float)):
-        scales = [scales]
+    def statistic(ordered):
+        return renyi(np.cumsum(ordered, axis=0), scales=scales).to_numpy()
 
-    num_scales = len(scales)
-    results = np.zeros((permutations, n_sites, num_scales))
-
-    # Pre-parse scales avoiding structural iteration variables overhead implicitly mapping bounds
-    for p in range(permutations):
-        idx = np.random.permutation(n_sites)
-        x_perm = x_arr[idx, :]
-        x_cum = np.cumsum(x_perm, axis=0)
-
-        res_r = renyi(x_cum, scales=scales)
-        results[p, :, :] = np.asarray(res_r)
-
-    mean_accum = np.mean(results, axis=0)
-
-    df_out = pd.DataFrame(mean_accum, columns=[str(s) for s in scales])
-    df_out.index = np.arange(1, n_sites + 1)
-
-    return {"sites": np.arange(1, n_sites + 1), "mean": df_out, "results": results}
+    return _accumulate(x, permutations, rng, statistic, [str(s) for s in scales])
 
 
 def tsallisaccum(
     x: Union[np.ndarray, pd.DataFrame],
     permutations: int = 100,
-    scales: Union[float, list] = [0, 1, 2],
+    scales: Union[float, list] = (0, 1, 2),
     norm: bool = False,
+    rng: Union[np.random.Generator, int, None] = None,
 ) -> dict:
     """
-    Tsallis Entropy Accumulation Model.
+    Accumulation of Tsallis diversity as sites are pooled in random order.
 
-    Mimics `vegan::tsallisaccum`. Dynamically pools spatial site components testing
-    identical random scaling limit permutations recursively evaluating Tsallis explicit limits structurally.
+    Mimics `vegan::tsallisaccum`.
+
+    Parameters
+    ----------
+    x : array-like
+        Community data matrix (sites x species).
+    permutations : int, default 100
+        Number of random orders.
+    scales : float or sequence of float
+        Orders of diversity, see :func:`tsallis`.
+    norm : bool, default False
+        Divide by the maximum possible for the number of species.
+    rng : numpy.random.Generator or int, optional
+        Random generator or seed.
+
+    Returns
+    -------
+    dict
+        Same format as :func:`renyiaccum`.
     """
-    x_arr = np.asarray(x, dtype=float)
-    n_sites, n_species = x_arr.shape
+    scales = [scales] if np.isscalar(scales) else list(scales)
 
-    if isinstance(scales, (int, float)):
-        scales = [scales]
+    def statistic(ordered):
+        pooled = np.cumsum(ordered, axis=0)
+        values = np.asarray(tsallis(pooled, scales=scales, norm=norm))
+        return values.reshape(len(ordered), len(scales))
 
-    num_scales = len(scales)
-    results = np.zeros((permutations, n_sites, num_scales))
-
-    for p in range(permutations):
-        idx = np.random.permutation(n_sites)
-        x_perm = x_arr[idx, :]
-        x_cum = np.cumsum(x_perm, axis=0)
-
-        res_r = tsallis(x_cum, scales=scales)
-        results[p, :, :] = np.asarray(res_r)
-
-    mean_accum = np.mean(results, axis=0)
-
-    df_out = pd.DataFrame(mean_accum, columns=[str(s) for s in scales])
-    df_out.index = np.arange(1, n_sites + 1)
-
-    return {"sites": np.arange(1, n_sites + 1), "mean": df_out, "results": results}
+    return _accumulate(x, permutations, rng, statistic, [str(s) for s in scales])
 
 
-def poolaccum(x: Union[np.ndarray, pd.DataFrame], permutations: int = 100) -> dict:
+def poolaccum(
+    x: Union[np.ndarray, pd.DataFrame],
+    permutations: int = 100,
+    rng: Union[np.random.Generator, int, None] = None,
+) -> dict:
     """
-    Extrapolated Species Richness Accumulation!
+    Accumulation of extrapolated richness as sites are pooled in random order.
 
-    Mimics `vegan::poolaccum`. Evaluates `specpool` dynamically subsets iteratively!
-    Returns explicit asymptotic models scaling mathematically properly.
+    Mimics `vegan::poolaccum`.
+
+    Parameters
+    ----------
+    x : array-like
+        Community data matrix (sites x species).
+    permutations : int, default 100
+        Number of random orders.
+    rng : numpy.random.Generator or int, optional
+        Random generator or seed.
+
+    Returns
+    -------
+    dict
+        Same format as :func:`renyiaccum`. Columns are the observed richness
+        "S" and the estimators "chao", "jack1", "jack2" and "boot".
     """
-    x_arr = np.asarray(x, dtype=float)
-    n_sites, n_species = x_arr.shape
 
-    results = np.zeros((permutations, n_sites, 5))
+    def statistic(ordered):
+        n = np.arange(1, len(ordered) + 1)
+        freq = np.cumsum(ordered > 0, axis=0)
+        richness = np.sum(freq > 0, axis=1)
+        f1, f2 = np.sum(freq == 1, axis=1), np.sum(freq == 2, axis=1)
+        chao = np.where(f2 > 0, f1**2 / (2 * np.maximum(f2, 1)), f1 * (f1 - 1) / 2)
+        missed = np.where(freq > 0, 1 - freq / n[:, None], 0) ** n[:, None]
+        out = np.column_stack(
+            [
+                richness,
+                richness + (n - 1) / n * chao,
+                richness + f1 * (n - 1) / n,
+                richness
+                + f1 * (2 * n - 3) / n
+                - f2 * (n - 2) ** 2 / (n * np.maximum(n - 1, 1)),
+                richness + missed.sum(axis=1),
+            ]
+        )
+        out[0] = richness[0]  # nothing to extrapolate from a single site
+        return out
 
-    for p in range(permutations):
-        idx = np.random.permutation(n_sites)
-        x_perm = x_arr[idx, :]
-        x_inc = (x_perm > 0).astype(int)
-
-        for k in range(1, n_sites + 1):
-            subset = x_inc[0:k, :]
-            N = k
-            freq = np.sum(subset, axis=0)
-            S = np.sum(freq > 0)
-
-            if N == 1:
-                results[p, k - 1, :] = [S, S, S, S, S]
-                continue
-
-            f1 = np.sum(freq == 1)
-            f2 = np.sum(freq == 2)
-
-            if f2 > 0:
-                chao = S + (f1**2) / (2 * f2)
-            else:
-                chao = S + (f1 * (f1 - 1)) / 2.0
-
-            jack1 = S + f1 * ((N - 1) / N)
-            jack2 = S + f1 * ((2 * N - 3) / N) - f2 * ((N - 2) ** 2 / (N * (N - 1)))
-
-            with np.errstate(divide="ignore", invalid="ignore"):
-                p_not = (1 - freq[freq > 0] / N) ** N
-                boot = S + np.sum(p_not)
-
-            results[p, k - 1, :] = [S, chao, jack1, jack2, boot]
-
-    mean_res = np.mean(results, axis=0)
-
-    df_mean = pd.DataFrame(mean_res, columns=["S", "chao", "jack1", "jack2", "boot"])
-    df_mean.index = np.arange(1, n_sites + 1)
-
-    return {"sites": np.arange(1, n_sites + 1), "mean": df_mean, "results": results}
+    columns = ["S", "chao", "jack1", "jack2", "boot"]
+    return _accumulate(x, permutations, rng, statistic, columns)
 
 
 def radfit(x: Union[np.ndarray, pd.DataFrame]) -> dict:
     """
-    Rank Abundance Distribution Fitting Wrapper.
+    Fit rank-abundance models to pooled counts.
 
-    Mimics `vegan::radfit`. Evaluates optimal mathematical arrays distributing
-    Null, Preempt, and Zipf limits natively outputting consolidated error models structurally.
+    Mimics `vegan::radfit` for the null, preemption and Zipf models.
+
+    Parameters
+    ----------
+    x : array-like
+        Counts of one site. A matrix is pooled over sites.
+
+    Returns
+    -------
+    dict
+        "models": fitted abundances, one row per rank and column per model;
+        "RSS": residual sum of squares of each model; "observed": abundances
+        by decreasing rank. Plot the result with :func:`plot_rad`.
     """
     x_arr = np.asarray(x, dtype=float)
-    if x_arr.ndim == 2:
-        x_vec = np.sum(x_arr, axis=0)
-    else:
-        x_vec = x_arr
+    pooled = np.sum(x_arr, axis=0) if x_arr.ndim == 2 else x_arr
+    observed = np.sort(pooled[pooled > 0])[::-1]
 
-    p_null = np.squeeze(rad_null(x_vec))
-    p_preempt = np.squeeze(rad_preempt(x_vec))
-    p_zipf = np.squeeze(rad_zipf(x_vec))
-
-    def _rss(pred, obs):
-        return np.sum((pred - obs) ** 2)
-
-    ranks = np.arange(1, len(x_vec) + 1)
-    obs = np.sort(x_vec)[::-1]
-
-    df_out = pd.DataFrame(
-        {"Null": p_null, "Preempt": p_preempt, "Zipf": p_zipf}, index=ranks
+    models = pd.DataFrame(
+        {
+            "Null": np.atleast_2d(rad_null(observed))[0],
+            "Preempt": rad_preempt(observed)[0],
+            "Zipf": rad_zipf(observed),
+        },
+        index=np.arange(1, len(observed) + 1),
     )
-
-    rss_out = pd.DataFrame(
-        {"RSS": [_rss(p_null, obs), _rss(p_preempt, obs), _rss(p_zipf, obs)]},
-        index=["Null", "Preempt", "Zipf"],
-    )
-
-    return {"models": df_out, "RSS": rss_out}
+    rss = models.sub(observed, axis=0).pow(2).sum().to_frame("RSS")
+    return {"models": models, "RSS": rss, "observed": observed}

@@ -1,5 +1,6 @@
 import numpy as np
-from mapu.vegdist import vegdist
+import pytest
+from mapu.vegdist import designdist, vegdist
 
 
 def test_vegdist_bray():
@@ -33,3 +34,11 @@ def test_vegdist_jaccard_quantitative():
     # jaccard = 2 * (2/3) / (1 + 2/3) = (4/3) / (5/3) = 4/5 = 0.8
     res = vegdist(data, method="jaccard", binary=False)
     assert np.isclose(res[0], 0.8)
+
+
+@pytest.mark.parametrize(
+    "formula", ["__import__('os')", "A.real", "A+C", "[A]", "A if B else J", "A+"]
+)
+def test_designdist_only_evaluates_arithmetic(formula):
+    with pytest.raises(ValueError):
+        designdist(np.eye(3), formula)

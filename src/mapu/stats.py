@@ -1,9 +1,57 @@
 import numpy as np
 import pandas as pd
-from typing import Union
-from scipy.stats import rankdata
+from typing import Callable, Union
+from scipy.stats import pearsonr, rankdata, spearmanr
 from scipy.spatial.distance import squareform
+from mapu import _nullmodels
 from mapu.vegdist import vegdist
+
+# Tolerance vegan uses so that ties count as "at least as extreme".
+_EPS = np.sqrt(np.finfo(float).eps)
+
+
+_Rng = Union[np.random.Generator, int, None]
+
+
+def _group_codes(grouping, n: int) -> tuple:
+    """Integer code of the group of each observation, and the group sizes."""
+    grouping = np.asarray(grouping)
+    if len(grouping) != n:
+        raise ValueError(f"grouping has length {len(grouping)}, expected {n}")
+    if pd.isna(grouping).any():
+        raise ValueError("grouping contains missing values")
+    _, codes, sizes = np.unique(grouping, return_inverse=True, return_counts=True)
+    if len(sizes) < 2:
+        raise ValueError("grouping must have at least 2 levels")
+    return codes, sizes
+
+
+def _within_sums(square: np.ndarray, codes: np.ndarray) -> np.ndarray:
+    """
+    Sum of the pairwise values within each group, for many groupings at once.
+
+    ``square`` is symmetric with a zero diagonal and ``codes`` has one grouping
+    per row. Returns groupings x groups.
+    """
+    n, g = len(square), codes.max() + 1
+    out = np.empty((len(codes), g))
+    block = max(1, 2_000_000 // (n * g))
+    for start in range(0, len(codes), block):
+        part = codes[start : start + block]
+        member = (part[:, None, :] == np.arange(g)[:, None]).reshape(-1, n)
+        member = member.astype(float)
+        sums = np.einsum("ij,ij->i", member @ square, member) / 2
+        out[start : start + block] = sums.reshape(-1, g)
+    return out
+
+
+def _permuted(codes: np.ndarray, permutations: int, rng: _Rng) -> np.ndarray:
+    rng = np.random.default_rng(rng)
+    return rng.permuted(np.tile(codes, (permutations, 1)), axis=1)
+
+
+def _square_dissimilarity(x, distance: str) -> np.ndarray:
+    return squareform(vegdist(np.asarray(x), method=distance), checks=False)
 
 
 def anosim(
@@ -11,6 +59,7 @@ def anosim(
     grouping: np.ndarray,
     distance: str = "bray",
     permutations: int = 999,
+    rng: _Rng = None,
 ) -> dict:
     """
     Analysis of similarities (ANOSIM).
@@ -27,146 +76,98 @@ def anosim(
         Distance metric to use.
     permutations : int, default 999
         Number of permutations to assess significance.
+    rng : numpy.random.Generator or int, optional
+        Random generator or seed.
 
     Returns
     -------
     dict
-        A dictionary containing:
         - "statistic": The R statistic
         - "significance": The p-value
         - "permutations": Total number of permutations
     """
-    # 1. Compute distance matrix
-    dist_vector = vegdist(x, method=distance, upper=False)
+    dist = _square_dissimilarity(x, distance)
+    n = len(dist)
+    codes, sizes = _group_codes(grouping, n)
+    ranks = squareform(rankdata(squareform(dist, checks=False)))
+    pairs = n * (n - 1) / 2
+    n_within = np.sum(sizes * (sizes - 1) / 2)
+    if n_within == 0:
+        raise ValueError("at least one group must have 2 observations")
+    total = pairs * (pairs + 1) / 2
 
-    # Ensure dist_vector is a condensed 1D array
-    if isinstance(dist_vector, pd.DataFrame):
-        dist_vector = squareform(dist_vector.values, checks=False)
-    elif isinstance(dist_vector, np.ndarray) and dist_vector.ndim == 2:
-        dist_vector = squareform(dist_vector, checks=False)
+    def statistic(codes):
+        within = _within_sums(ranks, codes).sum(axis=1)
+        between_mean = (total - within) / (pairs - n_within)
+        return (between_mean - within / n_within) / (pairs / 2)
 
-    # 2. Get the condensed index mappings for pair (i, j)
-    # The condensed distance matrix from `pdist` or `vegdist` length is N*(N-1)/2
-    n = x.shape[0] if isinstance(x, np.ndarray) else len(x)
-
-    if len(grouping) != n:
-        raise ValueError("Length of grouping must match number of observations in x.")
-
-    grouping = np.asarray(grouping)
-
-    # Create masks for within-group distances
-    # A distance is within-group if grouping[i] == grouping[j]
-    ii, jj = np.triu_indices(n, k=1)
-    within_mask = grouping[ii] == grouping[jj]
-    between_mask = ~within_mask
-
-    # 3. Rank distances
-    ranks = rankdata(dist_vector)
-
-    def calc_R(ranks, within, between, n):
-        r_w = np.mean(ranks[within]) if np.any(within) else 0.0
-        r_b = np.mean(ranks[between]) if np.any(between) else 0.0
-        # R = (r_b - r_w) / (N * (N - 1) / 4)
-        denominator = (n * (n - 1)) / 4.0
-        return (r_b - r_w) / denominator
-
-    R_obs = calc_R(ranks, within_mask, between_mask, n)
-
-    # 4. Permutations
-    greater_eq_count = 1  # Includes the observed value
-
-    for _ in range(permutations):
-        grouping_perm = grouping.copy()
-        np.random.shuffle(grouping_perm)
-        # Re-compute within mask
-        p_within_mask = grouping_perm[ii] == grouping_perm[jj]
-        p_between_mask = ~p_within_mask
-
-        R_perm = calc_R(ranks, p_within_mask, p_between_mask, n)
-        if R_perm >= R_obs:
-            greater_eq_count += 1
-
-    p_value = greater_eq_count / (permutations + 1)
-
-    return {"statistic": R_obs, "significance": p_value, "permutations": permutations}
-
-
-from scipy.stats import pearsonr, spearmanr
+    observed = statistic(codes[None])[0]
+    simulated = statistic(_permuted(codes, permutations, rng))
+    p_value = (np.sum(simulated >= observed - _EPS) + 1) / (permutations + 1)
+    return {
+        "statistic": observed,
+        "significance": p_value,
+        "permutations": permutations,
+    }
 
 
 def mantel(
-    xdis: np.ndarray, ydis: np.ndarray, method: str = "pearson", permutations: int = 999
+    xdis: Union[np.ndarray, pd.DataFrame],
+    ydis: Union[np.ndarray, pd.DataFrame],
+    method: str = "pearson",
+    permutations: int = 999,
+    rng: _Rng = None,
 ) -> dict:
     """
-    Mantel statistic to test correlation between two distance matrices.
+    Mantel test: correlation between two dissimilarity matrices.
 
     Mimics `vegan::mantel`.
 
     Parameters
     ----------
-    xdis : array-like
-        Distance matrix 1 (condensed or square).
-    ydis : array-like
-        Distance matrix 2 (condensed or square).
-    method : str
+    xdis, ydis : array-like
+        Dissimilarities, condensed or square.
+    method : str, default "pearson"
         "pearson" or "spearman".
-    permutations : int
-        Number of permutations to assess significance.
+    permutations : int, default 999
+        Number of permutations.
+    rng : numpy.random.Generator or int, optional
+        Random generator or seed.
 
     Returns
     -------
     dict
-        "statistic": Mantel r statistic
-        "significance": p-value
-        "permutations": number of permutations
+        - "statistic": The Mantel correlation
+        - "significance": One-sided p-value
+        - "permutations": Total number of permutations
     """
-    xdis = np.asarray(xdis)
-    ydis = np.asarray(ydis)
+    if method not in ("pearson", "spearman"):
+        raise ValueError("Method must be 'pearson' or 'spearman'")
 
-    if xdis.ndim == 2:
-        x_cond = squareform(xdis)
-        x_sq = xdis
-    else:
-        x_cond = xdis
-        x_sq = squareform(xdis)
+    def standardized(dist):
+        dist = np.asarray(dist, dtype=float)
+        if dist.ndim == 2:
+            dist = squareform(dist, checks=False)
+        if method == "spearman":
+            dist = rankdata(dist)
+        dist = dist - dist.mean()
+        # Unit length, so that the correlation is a sum of products
+        return squareform(dist / np.linalg.norm(dist))
 
-    if ydis.ndim == 2:
-        y_cond = squareform(ydis)
-        y_sq = ydis
-    else:
-        y_cond = ydis
-        y_sq = squareform(ydis)
-
-    if len(x_cond) != len(y_cond):
+    x, y = standardized(xdis), standardized(ydis)
+    if x.shape != y.shape:
         raise ValueError("Distance matrices must have the same number of elements.")
-
-    n = x_sq.shape[0]
-
-    def get_corr(x, y):
-        if method == "pearson":
-            return pearsonr(x, y)[0]
-        elif method == "spearman":
-            return spearmanr(x, y)[0]
-        else:
-            raise ValueError("Method must be 'pearson' or 'spearman'")
-
-    r_obs = get_corr(x_cond, y_cond)
-
-    greater_eq_count = 1
-
+    rng = np.random.default_rng(rng)
+    observed = np.vdot(x, y) / 2
+    count = 1
     for _ in range(permutations):
-        perm = np.random.permutation(n)
-        # Permute rows and columns of y_sq
-        y_sq_perm = y_sq[np.ix_(perm, perm)]
-        y_cond_perm = squareform(y_sq_perm)
-
-        r_perm = get_corr(x_cond, y_cond_perm)
-        if r_perm >= r_obs:
-            greater_eq_count += 1
-
-    p_value = greater_eq_count / (permutations + 1)
-
-    return {"statistic": r_obs, "significance": p_value, "permutations": permutations}
+        order = rng.permutation(len(x))
+        count += np.vdot(x, y[order][:, order]) / 2 >= observed - _EPS
+    return {
+        "statistic": observed,
+        "significance": count / (permutations + 1),
+        "permutations": permutations,
+    }
 
 
 def adonis(
@@ -174,11 +175,12 @@ def adonis(
     grouping: np.ndarray,
     distance: str = "bray",
     permutations: int = 999,
+    rng: _Rng = None,
 ) -> dict:
     """
-    Permutational Multivariate Analysis of Variance (PERMANOVA).
+    Permutational multivariate analysis of variance (PERMANOVA).
 
-    Mimics a one-way `vegan::adonis` or `vegan::adonis2`.
+    Mimics `vegan::adonis2` with one factor.
 
     Parameters
     ----------
@@ -190,6 +192,8 @@ def adonis(
         Distance metric to use.
     permutations : int, default 999
         Number of permutations to assess significance.
+    rng : numpy.random.Generator or int, optional
+        Random generator or seed.
 
     Returns
     -------
@@ -199,66 +203,26 @@ def adonis(
         "significance": p-value
         "permutations": total permutations used
     """
-    dist_vector = vegdist(x, method=distance, upper=False)
+    squared = _square_dissimilarity(x, distance) ** 2
+    n = len(squared)
+    codes, sizes = _group_codes(grouping, n)
+    df_model, df_residual = len(sizes) - 1, n - len(sizes)
+    if df_residual == 0:
+        raise ValueError("every observation is its own group")
+    total = squared.sum() / (2 * n)
 
-    n = x.shape[0] if isinstance(x, np.ndarray) else len(x)
-    if len(grouping) != n:
-        raise ValueError("Length of grouping must match number of observations.")
+    def pseudo_f(codes):
+        residual = (_within_sums(squared, codes) / sizes).sum(axis=1)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            f = (total - residual) / df_model / (residual / df_residual)
+        return f, 1 - residual / total
 
-    grouping = np.asarray(grouping)
-    groups = np.unique(grouping)
-    g = len(groups)
-
-    if g == 1:
-        raise ValueError("Grouping factor must have at least 2 levels.")
-
-    # distances squared
-    d2 = dist_vector**2
-    sst = np.sum(d2) / n
-
-    def calc_ssw(grps):
-        ssw = 0.0
-        ii, jj = np.triu_indices(n, k=1)
-        for val in groups:
-            # Mask for elements where both row and column belong to this group
-            mask = (grps[ii] == val) & (grps[jj] == val)
-            n_k = np.sum(grps == val)
-            if n_k > 0:
-                ssw += np.sum(d2[mask]) / n_k
-        return ssw
-
-    ssw_obs = calc_ssw(grouping)
-    ssb_obs = sst - ssw_obs
-
-    df_between = g - 1
-    df_within = n - g
-
-    if ssw_obs == 0:
-        f_obs = np.inf
-    else:
-        f_obs = (ssb_obs / df_between) / (ssw_obs / df_within)
-
-    r2_obs = ssb_obs / sst
-
-    greater_eq_count = 1
-
-    for _ in range(permutations):
-        grps_perm = grouping.copy()
-        np.random.shuffle(grps_perm)
-        ssw_perm = calc_ssw(grps_perm)
-        ssb_perm = sst - ssw_perm
-        f_perm = (
-            (ssb_perm / df_between) / (ssw_perm / df_within) if ssw_perm > 0 else np.inf
-        )
-
-        if f_perm >= f_obs:
-            greater_eq_count += 1
-
-    p_value = greater_eq_count / (permutations + 1)
-
+    f_obs, r2 = (v[0] for v in pseudo_f(codes[None]))
+    f_perm, _ = pseudo_f(_permuted(codes, permutations, rng))
+    p_value = (np.sum(f_perm >= f_obs - _EPS) + 1) / (permutations + 1)
     return {
         "F.Model": f_obs,
-        "R2": r2_obs,
+        "R2": r2,
         "significance": p_value,
         "permutations": permutations,
     }
@@ -269,11 +233,12 @@ def mrpp(
     grouping: np.ndarray,
     distance: str = "bray",
     permutations: int = 999,
+    rng: _Rng = None,
 ) -> dict:
     """
-    Multi-Response Permutation Procedures (MRPP).
+    Multi-response permutation procedure (MRPP).
 
-    Mimics `vegan::mrpp`.
+    Mimics `vegan::mrpp`, whose default distance is "euclidean".
 
     Parameters
     ----------
@@ -285,51 +250,31 @@ def mrpp(
         Distance metric to use.
     permutations : int, default 999
         Number of permutations to assess significance.
+    rng : numpy.random.Generator or int, optional
+        Random generator or seed.
 
     Returns
     -------
     dict
         "delta": Observed delta (weighted mean within-group distance)
-        "E.delta": Expected delta
+        "E.delta": Expected delta, the mean of the permutations
         "significance": p-value
     """
-    dist_vector = vegdist(x, method=distance, upper=False)
-    n = x.shape[0] if isinstance(x, np.ndarray) else len(x)
-    grouping = np.asarray(grouping)
-    groups = np.unique(grouping)
+    dist = _square_dissimilarity(x, distance)
+    codes, sizes = _group_codes(grouping, len(dist))
+    if sizes.min() < 2:
+        raise ValueError("every group must have at least 2 observations")
+    # Mean distance in each group, weighted by group size
+    weights = sizes / len(dist) / (sizes * (sizes - 1) / 2)
 
-    # Pre-calculate pairwise weights
-    ii, jj = np.triu_indices(n, k=1)
-
-    def calc_delta(grps):
-        delta = 0.0
-        for val in groups:
-            mask = (grps[ii] == val) & (grps[jj] == val)
-            n_k = np.sum(grps == val)
-            if n_k > 1:
-                # weight is n_k / n (default vegan weight.type=1)
-                weight = n_k / n
-                mean_dist = np.mean(dist_vector[mask]) if np.any(mask) else 0.0
-                delta += weight * mean_dist
-        return delta
-
-    delta_obs = calc_delta(grouping)
-
-    greater_eq_count = 1
-    delta_perms = []
-
-    for _ in range(permutations):
-        grps_perm = grouping.copy()
-        np.random.shuffle(grps_perm)
-        delta_perm = calc_delta(grps_perm)
-        delta_perms.append(delta_perm)
-        if delta_perm <= delta_obs:  # MRPP tests if observed is smaller than expected
-            greater_eq_count += 1
-
-    p_value = greater_eq_count / (permutations + 1)
-    e_delta = np.mean(delta_perms)
-
-    return {"delta": delta_obs, "E.delta": e_delta, "significance": p_value}
+    observed = float(_within_sums(dist, codes[None])[0] @ weights)
+    simulated = _within_sums(dist, _permuted(codes, permutations, rng)) @ weights
+    p_value = (np.sum(simulated <= observed + _EPS) + 1) / (permutations + 1)
+    return {
+        "delta": observed,
+        "E.delta": simulated.mean(),
+        "significance": p_value,
+    }
 
 
 def simper(x: pd.DataFrame, grouping: np.ndarray) -> dict:
@@ -385,68 +330,85 @@ def simper(x: pd.DataFrame, grouping: np.ndarray) -> dict:
     return {col: val for col, val in zip(x.columns, contributions)}
 
 
-def betadisper(x: pd.DataFrame, grouping: np.ndarray, distance: str = "bray") -> dict:
-    """
-    Multivariate homogeneity of groups dispersions.
+def _spatial_median(points: np.ndarray) -> np.ndarray:
+    """Point with the smallest summed Euclidean distance to all ``points``."""
+    from scipy.optimize import minimize
 
-    Mimics `vegan::betadisper`. Evaluates the distances to group centroids.
-    Uses Anderson (2006) direct calculation without full SVD coordinates.
+    def objective(centre):
+        diff = centre - points
+        dist = np.sqrt(np.sum(diff**2, axis=1))
+        unit = np.divide(
+            diff, dist[:, None], out=np.zeros_like(diff), where=dist[:, None] > 0
+        )
+        return dist.sum(), unit.sum(axis=0)
+
+    start = np.median(points, axis=0)
+    return minimize(objective, start, jac=True, method="BFGS", options={"gtol": 1e-8}).x
+
+
+def betadisper(
+    x: Union[np.ndarray, pd.DataFrame],
+    grouping: np.ndarray,
+    distance: str = "bray",
+    type: str = "median",
+    bias_adjust: bool = False,
+) -> dict:
+    """
+    Multivariate homogeneity of group dispersions.
+
+    Mimics the distances of `vegan::betadisper`.
 
     Parameters
     ----------
-    x : pd.DataFrame
+    x : array-like
         Community data matrix.
     grouping : array-like
-        Factor for grouping.
+        Group of each site.
     distance : str, default "bray"
-        Distance metric to use.
+        Dissimilarity index, see :func:`vegdist`.
+    type : str, default "median"
+        Group centre: spatial "median" or "centroid".
+    bias_adjust : bool, default False
+        Correct the smaller distances of small groups by
+        ``sqrt(n / (n - 1))``.
 
     Returns
     -------
     dict
-        "distances": array of distances to centroid for each site.
+        "distances": distance of each site to its group centre.
+
+    Notes
+    -----
+    Distances are found in principal coordinate space. Axes with negative
+    eigenvalues are imaginary, so their squared distance is subtracted; the
+    absolute value of the difference is used (Anderson 2006).
     """
-    dist_vector = vegdist(x, method=distance, upper=False)
-    n = x.shape[0] if isinstance(x, np.ndarray) else len(x)
-
-    # Square the condensed distances and build a square matrix for easy indexing
-    d_sq_cond = dist_vector**2
-    d_sq = squareform(d_sq_cond)
-
+    if type not in ("median", "centroid"):
+        raise ValueError(f"type must be 'median' or 'centroid', got {type!r}")
+    dist = squareform(vegdist(np.asarray(x), method=distance))
+    n = len(dist)
     grouping = np.asarray(grouping)
-    groups = np.unique(grouping)
+    if len(grouping) != n:
+        raise ValueError(f"grouping has length {len(grouping)}, expected {n}")
 
-    z = np.zeros(n)
+    centring = np.eye(n) - 1.0 / n
+    eig, vec = np.linalg.eigh(-0.5 * centring @ dist**2 @ centring)
+    keep = np.abs(eig) > _EPS * np.abs(eig).max()
+    eig, points = eig[keep], vec[:, keep] * np.sqrt(np.abs(eig[keep]))
 
-    for val in groups:
-        # idx is boolean array for elements in group 'val'
-        idx = grouping == val
-        n_k = np.sum(idx)
-
-        if n_k > 0:
-            # Extract subgroup squared distance matrix
-            subset_d2 = d_sq[np.ix_(idx, idx)]
-
-            # Sum of upper triangle of subgroup, which is sum_{j<m} d_{jm}^2
-            # because subset_d2 is symmetric with 0 diagonal, we can just sum all and divide by 2
-            sum_all_pairs = np.sum(subset_d2) / 2.0
-
-            # The second term: 1/n^2 sum d_{jm}^2
-            correction = sum_all_pairs / (n_k**2)
-
-            # First term: 1/n sum_j d_{ij}^2
-            # For each i in the group, we sum across its row
-            row_sums = np.sum(subset_d2, axis=1) / n_k
-
-            # z_i^2
-            z_sq = row_sums - correction
-
-            # Handle potential negative float precision errors near 0
-            z_sq = np.maximum(z_sq, 0)
-
-            z[idx] = np.sqrt(z_sq)
-
-    return {"distances": z}
+    centre_of = _spatial_median if type == "median" else lambda p: p.mean(axis=0)
+    squared = np.zeros(n)
+    for group in np.unique(grouping):
+        member = grouping == group
+        if member.sum() < 2:
+            continue  # a single site is its own centre
+        for sign in (1, -1):
+            axes = points[np.ix_(member, np.sign(eig) == sign)]
+            if axes.size:
+                squared[member] += sign * np.sum((axes - centre_of(axes)) ** 2, axis=1)
+        if bias_adjust:
+            squared[member] *= member.sum() / (member.sum() - 1)
+    return {"distances": np.sqrt(np.abs(squared))}
 
 
 def meandist(
@@ -595,98 +557,154 @@ def bioenv(
     return result
 
 
-def permatfull(m: Union[np.ndarray, pd.DataFrame], times: int = 1) -> list:
-    """
-    Null models for community matrices (unrestricted).
+def _null_matrices(x, method, times, rng, burnin=0, thin=1) -> list:
+    data = _nullmodels.prepare(np.asarray(x), method)
+    rng = np.random.default_rng(rng)
+    out = list(_nullmodels.simulate(data, method, times, rng, burnin, thin))
+    if isinstance(x, pd.DataFrame):
+        out = [pd.DataFrame(m, index=x.index, columns=x.columns) for m in out]
+    return out
 
-    Mimics `vegan::permatfull(..., fixedmar="none", mtype="count")`.
-    Generates completely random permutations of the given matrix.
+
+def permatfull(
+    m: Union[np.ndarray, pd.DataFrame],
+    times: int = 99,
+    fixedmar: str = "both",
+    shuffle: str = "both",
+    mtype: str = "count",
+    rng: _Rng = None,
+) -> list:
+    """
+    Random community matrices with some margins fixed.
+
+    Mimics `vegan::permatfull`, without strata.
 
     Parameters
     ----------
     m : array-like
         Community data matrix.
-    times : int
-        Number of permuted matrices to generate.
+    times : int, default 99
+        Number of matrices.
+    fixedmar : str, default "both"
+        Totals to keep: "none", "rows", "columns" or "both".
+    shuffle : str, default "both"
+        What to move in count data: individuals ("ind"), cells ("samp") or
+        "both". It has no effect if both margins are fixed.
+    mtype : str, default "count"
+        "count", or "prab" for presence/absence.
+    rng : numpy.random.Generator or int, optional
+        Random generator or seed.
 
     Returns
     -------
     list
-        List of randomly permuted arrays/DataFrames.
+        Matrices of the same type as ``m``.
     """
-    m_arr = np.asarray(m)
-    shape = m_arr.shape
-    is_df = isinstance(m, pd.DataFrame)
-
-    perms = []
-
-    # Unrestricted permutation
-    for _ in range(times):
-        flat = m_arr.flatten()
-        np.random.shuffle(flat)
-        perm = flat.reshape(shape)
-
-        if is_df:
-            perm = pd.DataFrame(perm, index=m.index, columns=m.columns)
-
-        perms.append(perm)
-
-    return perms
+    prefixes = {"none": "r00", "rows": "r0", "columns": "c0", "both": None}
+    if fixedmar not in prefixes:
+        raise ValueError(f"fixedmar must be one of {list(prefixes)}, got {fixedmar!r}")
+    if shuffle not in ("ind", "samp", "both"):
+        raise ValueError(f"shuffle must be 'ind', 'samp' or 'both', got {shuffle!r}")
+    if mtype not in ("count", "prab"):
+        raise ValueError(f"mtype must be 'count' or 'prab', got {mtype!r}")
+    prefix = prefixes[fixedmar]
+    if mtype == "prab":
+        method = prefix or "quasiswap"
+    else:
+        method = f"{prefix}_{shuffle}" if prefix else "r2dtable"
+    return _null_matrices(m, method, times, rng)
 
 
 def oecosimu(
     x: Union[np.ndarray, pd.DataFrame],
-    statistic: callable,
+    statistic: Callable,
     method: str = "permatfull",
     nsimul: int = 99,
+    burnin: int = 0,
+    thin: int = 1,
+    alternative: str = "two.sided",
+    rng: _Rng = None,
 ) -> dict:
     """
-    Evaluate a statistic against a null community model.
+    Compare a statistic with its distribution under a null model.
 
-    Mimics `vegan::oecosimu`. Generates `nsimul` permutations of `x` using
-    the specified null model method, evaluates `statistic()` on both the
-    observed matrix and permutations, and computes standard Z-scores and means.
+    Mimics `vegan::oecosimu`.
 
     Parameters
     ----------
     x : array-like
         Community data matrix.
     statistic : callable
-        A function that takes a community matrix and returns a numeric array or scalar.
-    method : str
-        Null model method. Only "permatfull" is supported currently.
-    nsimul : int
-        Number of permutations.
+        Takes a community matrix and returns a number, an array, or a dict of
+        numbers such as the result of :func:`nestednodf`.
+    method : str, default "permatfull"
+        Null model, with the names of `vegan::make.commsim`. Binary: "r00",
+        "r0", "c0", "quasiswap", "swap", "tswap". Counts: "r2dtable",
+        "quasiswap_count", "swap_count", and "r00", "r0" or "c0" followed by
+        "_ind", "_samp" or "_both". "permatfull" is the same as "r00_samp".
+    nsimul : int, default 99
+        Number of simulated matrices.
+    burnin, thin : int
+        For the sequential "swap", "tswap" and "swap_count"; see
+        :func:`permatswap`.
+    alternative : str, default "two.sided"
+        "two.sided", "less" or "greater".
+    rng : numpy.random.Generator or int, optional
+        Random generator or seed.
 
     Returns
     -------
     dict
-        "statistic": Observed statistic values.
-        "means": Mean of simulated statistics.
-        "z": Z-scores of the observed vs simulated distributions.
+        "statistic": observed values; "means": means of the simulations;
+        "z": standardized effect sizes, NaN if simulations do not vary;
+        "pval": p-values; "simulated": one row per simulation.
+
+    Notes
+    -----
+    Binary models also evaluate the observed statistic on binary data.
     """
-    if method != "permatfull":
+    if alternative not in ("two.sided", "less", "greater"):
         raise ValueError(
-            "Only 'permatfull' null models are currently supported inside oecosimu."
+            "alternative must be 'two.sided', 'less' or 'greater',"
+            f" got {alternative!r}"
         )
+    method = "r00_samp" if method == "permatfull" else method
+    data = _nullmodels.prepare(np.asarray(x), method)
+    rng = np.random.default_rng(rng)
 
-    obs_stat = np.asarray(statistic(x), dtype=float)
+    def evaluate(matrix):
+        if isinstance(x, pd.DataFrame):
+            matrix = pd.DataFrame(matrix, index=x.index, columns=x.columns)
+        value = statistic(matrix)
+        value = list(value.values()) if isinstance(value, dict) else value
+        return np.asarray(value, dtype=float)
 
-    perms = permatfull(x, times=nsimul)
-    sim_stats = []
-
-    for perm in perms:
-        sim_stats.append(np.asarray(statistic(perm), dtype=float))
-
-    sim_stack = np.stack(sim_stats, axis=0)  # (nsimul, ... shape of stat ...)
-
-    sim_means = np.nanmean(sim_stack, axis=0)
-    sim_stds = np.nanstd(sim_stack, axis=0, ddof=1)
-
+    observed = evaluate(data)
+    simulated = np.stack(
+        [
+            evaluate(matrix)
+            for matrix in _nullmodels.simulate(data, method, nsimul, rng, burnin, thin)
+        ]
+    )
+    means = simulated.mean(axis=0)
+    sd = simulated.std(axis=0, ddof=1)
+    varies = sd > _EPS * np.maximum(np.abs(means), 1)
     with np.errstate(divide="ignore", invalid="ignore"):
-        z_scores = np.where(sim_stds > 0, (obs_stat - sim_means) / sim_stds, 0.0)
-
-    return {"statistic": obs_stat, "means": sim_means, "z": z_scores}
+        z = np.where(varies, (observed - means) / sd, np.nan)
+    less = np.sum(simulated <= observed + _EPS, axis=0) + 1
+    greater = np.sum(simulated >= observed - _EPS, axis=0) + 1
+    count = {
+        "less": less,
+        "greater": greater,
+        "two.sided": 2 * np.minimum(less, greater),
+    }[alternative]
+    return {
+        "statistic": observed,
+        "means": means,
+        "z": z,
+        "pval": np.minimum(count / (nsimul + 1), 1),
+        "simulated": simulated,
+    }
 
 
 def indval(
@@ -695,8 +713,8 @@ def indval(
     """
     Indicator Species Analysis (Dufrene & Legendre 1997).
 
-    Mimics `labdsv::indval` or `multipatt` assigning indicator limits
-    mapping species representations across cluster groupings.
+    Follows the published definition, the product of specificity and fidelity.
+    It is not part of vegan and does not test significance.
 
     Parameters
     ----------
@@ -708,9 +726,10 @@ def indval(
     Returns
     -------
     dict
-        "indval": Indicator values for each Species x Group mapping.
-        "A": Specificity allocations.
-        "B": Fidelity distributions.
+        DataFrames (groups x species). "indval": indicator values, in percent;
+        "A": specificity, the mean abundance in the group divided by the sum of
+        the means of all groups; "B": fidelity, the share of the sites of the
+        group where the species occurs.
     """
     x_arr = np.asarray(x, dtype=float)
     g_arr = np.asarray(group)
@@ -762,68 +781,56 @@ def indval(
 
 
 def permatswap(
-    x: Union[np.ndarray, pd.DataFrame], times: int = 99, burnin: int = 0
+    x: Union[np.ndarray, pd.DataFrame],
+    times: int = 99,
+    burnin: int = 0,
+    thin: int = 1,
+    method: str = "quasiswap",
+    mtype: str = "count",
+    rng: _Rng = None,
 ) -> list:
     """
-    Sequential Swap for Occurrence Matrices.
+    Random community matrices with fixed totals and number of empty cells.
 
-    Mimics `vegan::permatswap` algorithm conserving perfectly both
-    species prevalence (column sums) and plot richness (row sums).
-    Returns list of permuted matrices.
+    Mimics `vegan::permatswap`, without strata and its methods "swsh",
+    "abuswap" and "backtrack".
 
     Parameters
     ----------
     x : array-like
         Community data matrix.
-    times : int
-        Number of valid permuted arrays to return sequentially.
-    burnin : int
-        Optional burn sequences dropped to ensure randomization mixing.
+    times : int, default 99
+        Number of matrices.
+    burnin : int, default 0
+        Steps made before the first matrix, for sequential methods.
+    thin : int, default 1
+        Steps between matrices, for sequential methods. Consecutive matrices
+        are very similar with small values.
+    method : str, default "quasiswap"
+        "quasiswap" gives independent matrices. "swap", and "tswap" for
+        presence/absence, are sequential.
+    mtype : str, default "count"
+        "count", or "prab" for presence/absence.
+    rng : numpy.random.Generator or int, optional
+        Random generator or seed.
 
     Returns
     -------
     list
-        List of generated 2D matrices.
+        Matrices of the same type as ``x``.
     """
-    x_arr = np.asarray(x, dtype=float)
-    b_arr = (x_arr > 0).astype(int)
-
-    rows, cols = np.where(b_arr == 1)
-    n_ones = len(rows)
-
-    out_matrices = []
-    current_mat = b_arr.copy()
-
-    import random
-
-    for _ in range(burnin + times):
-        # Conduct robust sequential sub-swaps ensuring matrix mixing
-        n_swaps = n_ones * 10
-        for _ in range(n_swaps):
-            if n_ones < 2:
-                break
-
-            idx1 = random.randrange(n_ones)
-            idx2 = random.randrange(n_ones)
-            while idx1 == idx2:
-                idx2 = random.randrange(n_ones)
-
-            r1, c1 = rows[idx1], cols[idx1]
-            r2, c2 = rows[idx2], cols[idx2]
-
-            if r1 != r2 and c1 != c2:
-                if current_mat[r1, c2] == 0 and current_mat[r2, c1] == 0:
-                    current_mat[r1, c1] = 0
-                    current_mat[r2, c2] = 0
-                    current_mat[r1, c2] = 1
-                    current_mat[r2, c1] = 1
-
-                    cols[idx1] = c2
-                    cols[idx2] = c1
-
-        out_matrices.append(current_mat.copy())
-
-    return out_matrices[burnin:]
+    models = {
+        "count": {"quasiswap": "quasiswap_count", "swap": "swap_count"},
+        "prab": {"quasiswap": "quasiswap", "swap": "swap", "tswap": "tswap"},
+    }
+    if mtype not in models:
+        raise ValueError(f"mtype must be 'count' or 'prab', got {mtype!r}")
+    if method not in models[mtype]:
+        raise ValueError(
+            f"method must be one of {list(models[mtype])} for {mtype!r} data,"
+            f" got {method!r}"
+        )
+    return _null_matrices(x, models[mtype][method], times, rng, burnin, thin)
 
 
 def mantel_correlog(
@@ -831,29 +838,33 @@ def mantel_correlog(
     D_geo: Union[np.ndarray, pd.DataFrame],
     n_classes: int = 10,
     permutations: int = 99,
+    rng: _Rng = None,
 ) -> pd.DataFrame:
     """
-    Mantel Correlogram.
+    Mantel correlogram: correlation of two distances by distance classes.
 
-    Mimics `vegan::mantel.correlog`. Sequentially structures nested bins natively
-    iterating Mantel significance mappings establishing spatial correlation decay cleanly.
+    Mimics `vegan::mantel.correlog` with equally wide classes.
 
     Parameters
     ----------
     D_eco : array-like
-        Ecological distance distributions.
+        Ecological dissimilarities, condensed or square.
     D_geo : array-like
-        Geographical distances.
-    n_classes : int
-        Number of correlation bins.
-    permutations : int
-        Number of significance testing permutations linearly.
+        Geographical distances, condensed or square.
+    n_classes : int, default 10
+        Number of distance classes.
+    permutations : int, default 99
+        Number of permutations.
+    rng : numpy.random.Generator or int, optional
+        Random generator or seed.
 
     Returns
     -------
     pd.DataFrame
-        Bin evaluations mapped strictly generating decay profiles sequentially.
+        One row per class: "class_dist" (midpoint), "mantel_r" and "p_value".
+        Classes without variation are left out.
     """
+    rng = np.random.default_rng(rng)
     D_e = np.asarray(D_eco, dtype=float)
     D_g = np.asarray(D_geo, dtype=float)
 
@@ -876,7 +887,7 @@ def mantel_correlog(
         if np.std(mask_bins) == 0:
             continue
 
-        res = mantel(D_e, mask_bins, permutations=permutations)
+        res = mantel(D_e, mask_bins, permutations=permutations, rng=rng)
         class_dist = (lower + upper) / 2.0
 
         results.append(

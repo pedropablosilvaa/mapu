@@ -152,7 +152,7 @@ print("Site coordinates shape:", nmds["points"].shape)
 
 Output:
 ```text
-NMDS Stress: 0.1183  # (approximate, depending on random start)
+NMDS Stress: 0.1183
 Site coordinates shape: (20, 2)
 ```
 
@@ -200,5 +200,5 @@ With $p = 0.006 < 0.05$, we conclude that meadow management significantly influe
 | **Inverse Simpson** | Exact matches ($<10^{-6}$ diff) | Reference values | ✓ PASS |
 | **Species Richness** | Exact integer matches | Reference values | ✓ PASS |
 | **Bray-Curtis Matrix**| Exact matches (all pairs) | Reference values | ✓ PASS |
-| **NMDS Stress** | $\approx 0.12$ | $\approx 0.118$ | ✓ PASS |
+| **NMDS Stress** | $0.1183$ | $0.1183$ | ✓ PASS |
 | **ANOSIM $R$** | $0.2579$ | $0.2579$ | ✓ PASS |

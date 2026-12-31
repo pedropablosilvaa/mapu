@@ -45,12 +45,14 @@ uv pip install -e ".[dev,docs]"
 
 - **Built-in Datasets**: `load_dune()`, `load_dune_env()` (Dutch Dune Meadow vegetation data verified directly against R `vegan`).
 - **Diversity Analysis**: `diversity` (Shannon, Simpson, Inverse Simpson), `specnumber` (richness), `fisher_alpha`, `renyi`, `tsallis`, rarefaction (`rarefy`, `rrarefy`, `drarefy`), and species accumulation curves (`specaccum`, `poolaccum`).
-- **Distance & Dissimilarity**: `vegdist` (Bray-Curtis, Jaccard, Euclidean, Manhattan, Gower, Kulczynski, Canberra, Horn, Mountford, Raup-Crick, Chord), `designdist`, `stepacross`.
+- **Distance & Dissimilarity**: `vegdist` (all 22 indices of `vegan`, such as Bray-Curtis, Jaccard, Gower, Chao, Raup-Crick and Aitchison), `designdist`, `stepacross`.
 - **Ordination**:
   - *Unconstrained*: NMDS (`metaMDS`), PCoA (`cmdscale`), PCA (`pca`), Isomap (`isomap`).
-  - *Constrained*: RDA (`rda`), CCA (`cca`), db-RDA (`capscale`), Procrustes analysis (`procrustes`), environmental fitting (`envfit`).
+  - *Constrained and partial*: RDA (`rda`), CCA (`cca`), CAP (`capscale`), with scaled `scores`, `anova_rda` and variation partitioning (`varpart`).
+  - *Interpretation*: Procrustes analysis (`procrustes`), environmental fitting (`envfit`), weighted averages (`wascores`), `tolerance`.
+- **Null Models**: `oecosimu`, `permatfull` and `permatswap` with 18 null models such as quasiswap; nestedness (`nestednodf`).
 - **Statistical Hypothesis Testing**: `anosim` (ANOSIM), `adonis` (PERMANOVA), `mantel` & `mantel_correlog`, `mrpp`, `simper`, `betadisper`, `bioenv`, `indval`.
-- **Data Transformation**: `decostand` (total, max, freq, normalize, standardize, pa, chi.square, hellinger, log), `wisconsin`.
+- **Data Transformation**: `decostand` (total, max, freq, normalize, range, rank, rrank, standardize, pa, chi.square, hellinger, log, clr, rclr), `wisconsin`.
 - **Clustering & Topology**: `spantree` (minimum spanning tree), `cascadeKM` (K-means cascade), `cophenetic`.
 - **Visualization**: `ordiplot`, `ordihull`, `ordiellipse`, `ordispider`, `plot_specaccum`, `plot_rad`.
 
@@ -195,8 +197,10 @@ With $p = 0.006 < 0.05$, meadow management significantly explains community comp
 | **Inverse Simpson** | Exact matches ($<10^{-6}$ diff) | Reference values | ✓ PASS |
 | **Species Richness** | Exact integer matches (20/20 sites) | Reference values | ✓ PASS |
 | **Bray-Curtis Matrix**| Exact matches (all pairwise distances) | Reference values | ✓ PASS |
-| **NMDS Stress** | $\approx 0.12$ | $\approx 0.118$ | ✓ PASS |
+| **NMDS Stress** | $0.1183$ | $0.1183$ | ✓ PASS |
 | **ANOSIM Statistic $R$** | $0.2579$ | $0.2579$ | ✓ PASS |
+
+The test suite compares 198 calls with the output of `vegan` 2.6-10. For speed, see `tools/benchmark.py`: most functions are faster than `vegan`, but NMDS and the quasiswap null models are 2 to 13 times slower.
 
 To run the automated validation suite comparing all analyses against R reference values locally:
 
